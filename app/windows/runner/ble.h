@@ -16,6 +16,7 @@
 #include <winrt/Windows.Devices.Bluetooth.Advertisement.h>
 #include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
+#include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Foundation.h>
 
 // The path by BLE (bible §6.6, WP-D.3 of the J6d plan), Windows' side: the same channel as
@@ -86,10 +87,17 @@ class Ble {
                                     std::shared_ptr<Gate> gate);
   void DropHeldLocked(const std::string& conn, std::vector<Answer>& failed, bool& dropped);
   winrt::fire_and_forget EmitOnUi(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate);
+  void WatchRadio(winrt::Windows::Devices::Radios::Radio const& radio, std::shared_ptr<Gate> gate);
+  winrt::fire_and_forget OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate);
   Served& ServedLocked(const winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattSession& session);
 
   Emit emit_;
   std::shared_ptr<Gate> gate_ = std::make_shared<Gate>();
+
+  // Radio state observer so Dart sees Bluetooth off/on and restarts BLE automatically (#344).
+  winrt::Windows::Devices::Radios::Radio radio_{nullptr};
+  winrt::event_token radio_token_{};
+  std::optional<bool> last_radio_on_;
 
   // The service, kept from one Start to the next: only its advertisement stops (Stop).
   winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProvider provider_{nullptr};

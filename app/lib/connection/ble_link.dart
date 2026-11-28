@@ -89,6 +89,10 @@ class BleLink extends ChangeNotifier {
   late final StreamSubscription<BleEvent> _events;
 
   bool _running = false;
+  bool _wanted = false;
+  bool _starting = false;
+  int _gen = 0;
+  bool _disposed = false;
   String? _problem;
   final _devices = <String, BleDevice>{};
   final _recognizing = <String>{};
@@ -182,29 +186,43 @@ class BleLink extends ChangeNotifier {
   /// [ask]: the permissions are asked if missing; else their lack is only said ([problem]), for
   /// the screen to give the reason first (BLE-12).
   Future<void> start({bool ask = true}) async {
-    if (_running) return;
-    _problem = await _cannotStart(ask);
-    if (_problem == null) {
-      final clock = Stopwatch()..start();
-      try {
+    _wanted = true;
+    if (_running || _starting) return;
+    _starting = true;
+    final gen = ++_gen;
+    try {
+      final problem = await _cannotStart(ask);
+      if (gen != _gen || !_wanted) return;
+      _problem = problem;
+      if (_problem == null) {
+        final clock = Stopwatch()..start();
         try {
-          await ble.start(advertise: !_scanOnly);
+          try {
+            await ble.start(advertise: !_scanOnly);
+          } on PlatformException catch (e) {
+            if (e.code != 'no_advertiser') rethrow;
+            // An adapter that cannot advertise (no peripheral role): it still scans, and this
+            // device touches the others (a Windows 10 PC, 9 November 2026).
+            _scanOnly = true;
+            await ble.start(advertise: false);
+          }
+          if (gen != _gen || !_wanted) {
+            await ble.stop();
+            return;
+          }
+          _running = true;
+          _forget ??= Timer.periodic(const Duration(seconds: 1), (_) => _forgetSilent());
+          debugPrint('ble: started${_scanOnly ? ', scan only' : ''}, ${clock.elapsedMilliseconds} ms');
         } on PlatformException catch (e) {
-          if (e.code != 'no_advertiser') rethrow;
-          // An adapter that cannot advertise (no peripheral role): it still scans, and this
-          // device touches the others (a Windows 10 PC, 9 November 2026).
-          _scanOnly = true;
-          await ble.start(advertise: false);
+          if (gen != _gen || !_wanted) return;
+          _problem = e.code;
         }
-        _running = true;
-        _forget ??= Timer.periodic(const Duration(seconds: 1), (_) => _forgetSilent());
-        debugPrint('ble: started${_scanOnly ? ', scan only' : ''}, ${clock.elapsedMilliseconds} ms');
-      } on PlatformException catch (e) {
-        _problem = e.code;
       }
+      if (_problem != null) debugPrint('ble: not started ($_problem)');
+      if (!_disposed) notifyListeners();
+    } finally {
+      _starting = false;
     }
-    if (_problem != null) debugPrint('ble: not started ($_problem)');
-    notifyListeners();
   }
 
   bool _scanOnly = false;
@@ -225,9 +243,7 @@ class BleLink extends ChangeNotifier {
     if (await ble.turnOn()) await start();
   }
 
-  Future<void> stop() async {
-    _paused = false;
-    if (!_running) return;
+  void _clearRunning() {
     _running = false;
     _forget?.cancel();
     _forget = null;
@@ -237,8 +253,17 @@ class BleLink extends ChangeNotifier {
     _nextTry = null;
     _devices.clear();
     _servedTrusted.clear();
+  }
+
+  Future<void> stop() async {
+    _paused = false;
+    _wanted = false;
+    _gen++;
+    if (!_running) return;
+    _clearRunning();
+    _problem = null;
     await ble.stop();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   bool _paused = false;
@@ -270,6 +295,8 @@ class BleLink extends ChangeNotifier {
     } else if (!inSession && _paused) {
       _paused = false;
       if (connection.showing) unawaited(start(ask: false));
+    } else if (!inSession && connection.showing && _wanted && !_running && _problem == 'bluetooth_off') {
+      unawaited(start(ask: false));
     }
     if (connection.showing == _showing) return;
     _showing = connection.showing;
@@ -331,9 +358,24 @@ class BleLink extends ChangeNotifier {
         _servedTrusted.remove(conn);
         unawaited(_step('ble_server', {'conn': conn, 'step': 'close'}));
       case BleFailed(:final what, :final code):
+        if (!_running) return;
         _problem = '${what}_failed:$code';
         debugPrint('ble: $_problem');
         notifyListeners();
+      case BleRadioState(:final enabled):
+        if (!enabled) {
+          if (!_running && !_starting && !_wanted) return;
+          _gen++;
+          _clearRunning();
+          if (_problem != 'permission') _problem = 'bluetooth_off';
+          debugPrint('ble: radio off');
+          if (!_disposed) notifyListeners();
+          return;
+        }
+        debugPrint('ble: radio on');
+        if (_wanted && !_running && !_starting && !_paused && connection.session == null) {
+          unawaited(start(ask: false));
+        }
     }
   }
 
@@ -361,7 +403,7 @@ class BleLink extends ChangeNotifier {
   /// two devices recognizing each other at once made one of them fail (real test of 3 November).
   /// The device seen last goes first; one that failed waits [retryAfter].
   void _recognizeNext() {
-    if (_recognizing.isNotEmpty) return;
+    if (!_running || _recognizing.isNotEmpty) return;
     final now = DateTime.now();
     final quiet = _servedAt.add(servedQuiet);
     if (now.isBefore(quiet)) {
@@ -608,7 +650,7 @@ class BleLink extends ChangeNotifier {
         return await _touch(d);
       } on _RadioLost catch (e) {
         if (_target != d) return; // given up meanwhile
-        if (tried >= touchTries) return _set(BleStage.failed, d.weak ? 'far' : e.why);
+        if (!_running || tried >= touchTries) return _set(BleStage.failed, d.weak ? 'far' : e.why);
         _mark('retry ${e.why}');
         await ble.disconnect(d.device);
         await Future<void>.delayed(touchRetryAfter);
@@ -729,6 +771,9 @@ class BleLink extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _wanted = false;
+    _gen++;
     _joinWait?.cancel();
     _forget?.cancel();
     _afterQuiet?.cancel();
