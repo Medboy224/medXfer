@@ -1,5 +1,7 @@
 // The connection model on the fake core: what it asks the core, and what it makes of the
 // events (WP-B.2).
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/connection/pair_link.dart';
@@ -1017,4 +1019,155 @@ void main() {
     expect(h.log.last, 'leave');
     expect(c.joining, isFalse);
   });
+
+  group('#343: cancelling an access point while it is still starting', () {
+    test('#343: stopHotspot while start is in flight stops immediately and tears down a late result', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final h = _SlowHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+      final notices = <ConnectionNotice>[];
+      c.notices.listen(notices.add);
+
+      final startCall = c.startHotspot();
+      await _until(() => h.pendingStarts.isNotEmpty);
+      expect(c.hotspotBusy, isTrue);
+
+      await c.stopHotspot();
+      expect(h.log, ['permission', 'start', 'stop']);
+
+      // Late answer from the platform after stopHotspot already ran: torn down, never kept.
+      h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-AA-medXfer', passphrase: 'secret', security: 1, address: '192.168.49.1'));
+      await startCall;
+      await _settle();
+
+      expect(h.log, ['permission', 'start', 'stop', 'stop']);
+      expect(c.myHotspot, isNull);
+      expect(c.hotspotBusy, isFalse);
+      expect(c.cannotCreate, isFalse);
+      expect(notices, isEmpty);
+      expect(core.calls.where((x) => x.action == 'set_network_info'), isEmpty);
+    });
+
+    test('#343: native start rejected with stopped emits no notice and does not set cannotCreate', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final h = _SlowHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+      final notices = <ConnectionNotice>[];
+      c.notices.listen(notices.add);
+
+      final startCall = c.startHotspot();
+      await _until(() => h.pendingStarts.isNotEmpty);
+
+      await c.stopHotspot();
+      h.pendingStarts.removeAt(0).completeError(PlatformException(code: 'failed', message: 'stopped'));
+      await startCall;
+      await _settle();
+
+      expect(c.myHotspot, isNull);
+      expect(c.hotspotBusy, isFalse);
+      expect(c.cannotCreate, isFalse);
+      expect(notices, isEmpty);
+    });
+
+    test('#343: stopHotspot during permission prevents hotspot.start from running', () async {
+      final core = _core();
+      final perm = Completer<bool>();
+      final h = _SlowHotspot(permissionGate: perm);
+      final c = Connection(core, hotspot: h);
+      addTearDown(c.dispose);
+      final notices = <ConnectionNotice>[];
+      c.notices.listen(notices.add);
+
+      final startCall = c.startHotspot();
+      await _settle();
+      await c.stopHotspot();
+      perm.complete(false);
+      await startCall;
+      await _settle();
+
+      expect(h.log, ['permission']);
+      expect(c.myHotspot, isNull);
+      expect(notices, isEmpty);
+    });
+
+    test('#343: leaving and opening again while the first start is still settling serializes cleanly', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final h = _SlowHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+      final notices = <ConnectionNotice>[];
+      c.notices.listen(notices.add);
+
+      final first = c.startHotspot();
+      await _until(() => h.pendingStarts.length == 1);
+      await c.stopHotspot();
+
+      // Re-entered before the first start settled: waits for the first start and its cleanup stop.
+      final second = c.startHotspot();
+      await _settle();
+      expect(h.pendingStarts, hasLength(1), reason: 'second start waits for the cancelled first start to settle');
+
+      h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-OLD-medXfer', passphrase: 'old', security: 1, address: '192.168.49.1'));
+      await first;
+      await _until(() => h.pendingStarts.length == 1);
+
+      h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-NEW-medXfer', passphrase: 'new', security: 1, address: '192.168.49.1'));
+      await second;
+      await _settle();
+
+      expect(h.log, ['permission', 'start', 'stop', 'stop', 'permission', 'start']);
+      expect(c.myHotspot?.ssid, 'DIRECT-NEW-medXfer');
+      expect(notices, isEmpty);
+    });
+
+    test('#343: closeConnect and releaseHotspot cancel a start still in flight', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final h = _SlowHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+
+      await c.openConnect();
+      final first = c.startHotspot();
+      await _until(() => h.pendingStarts.length == 1);
+      await c.closeConnect();
+      expect(h.log, contains('stop'));
+      h.pendingStarts.removeAt(0).completeError(PlatformException(code: 'group', message: 'stopped'));
+      await first;
+      expect(c.myHotspot, isNull);
+
+      h.log.clear();
+      final second = c.startHotspot();
+      await _until(() => h.pendingStarts.length == 1);
+      await c.releaseHotspot();
+      expect(h.log, contains('stop'));
+      h.pendingStarts.removeAt(0).completeError(PlatformException(code: 'group', message: 'stopped'));
+      await second;
+      expect(c.myHotspot, isNull);
+    });
+  });
+}
+
+/// A hotspot whose start (and optionally permission) waits for a Completer, to test cancellation.
+class _SlowHotspot extends _FakeHotspot {
+  _SlowHotspot({this.permissionGate});
+
+  final Completer<bool>? permissionGate;
+  final pendingStarts = <Completer<HotspotInfo>>[];
+
+  @override
+  Future<bool> permission() async {
+    log.add('permission');
+    if (permissionGate != null) return permissionGate!.future;
+    return granted;
+  }
+
+  @override
+  Future<HotspotInfo> start({bool fiveGhz = true}) {
+    log.add('start');
+    final c = Completer<HotspotInfo>();
+    pendingStarts.add(c);
+    return c.future;
+  }
 }
