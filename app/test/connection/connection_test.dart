@@ -41,6 +41,9 @@ Future<void> _until(bool Function() done) async {
 /// Android as the model sees it: interfaces to give, a multicast lock.
 class _AndroidNetwork implements NetworkInfo {
   final locks = <bool>[];
+  final _changes = StreamController<void>.broadcast();
+
+  void emitChange() => _changes.add(null);
 
   @override
   Future<List<NetInterface>?> interfaces() async => const [
@@ -52,7 +55,7 @@ class _AndroidNetwork implements NetworkInfo {
   Future<void> multicast(bool on) async => locks.add(on);
 
   @override
-  Stream<void> get changes => const Stream.empty();
+  Stream<void> get changes => _changes.stream;
 }
 
 /// Android's hotspot as the model sees it: what was asked, and what to answer.
@@ -72,6 +75,7 @@ class _FakeHotspot implements Hotspot {
 
   /// Answers of [rejoin], one per call, then false: whether it joined again (Windows).
   final rejoins = <bool>[];
+  int joinedHandle = 643355824141;
   final log = <String>[];
 
   @override
@@ -118,7 +122,7 @@ class _FakeHotspot implements Hotspot {
   }
 
   @override
-  Future<int> joinedNetwork() async => 643355824141;
+  Future<int> joinedNetwork() async => joinedHandle;
 
   @override
   Future<bool> openWifiPanel({bool always = false}) async {
@@ -1145,6 +1149,71 @@ void main() {
       h.pendingStarts.removeAt(0).completeError(PlatformException(code: 'group', message: 'stopped'));
       await second;
       expect(c.myHotspot, isNull);
+    });
+  });
+
+  group('#346: Android joined-network rejoin policy driven by Dart', () {
+    test('#346: network change with handle 0 triggers rejoin at once, retries every rejoinEvery, and stops once back', () async {
+      final oldEvery = Connection.rejoinEvery;
+      Connection.rejoinEvery = const Duration(milliseconds: 20);
+      addTearDown(() => Connection.rejoinEvery = oldEvery);
+
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final net = _AndroidNetwork();
+      final h = _FakeHotspot()..rejoins.addAll([false, true]);
+      final c = Connection(core, network: net, hotspot: h);
+      addTearDown(c.dispose);
+
+      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+      c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
+
+      // WifiJoin.onLost drops the handle to 0 and emits networkChanged before TCP times out.
+      h.joinedHandle = 0;
+      net.emitChange();
+      await _settle();
+      expect(h.log.where((x) => x == 'rejoin'), hasLength(1), reason: 'first rejoin attempt runs immediately on loss');
+
+      // Second attempt succeeds with a new handle; Dart pushes it to the core and stops polling.
+      h.joinedHandle = 999888777;
+      await _until(() => h.log.where((x) => x == 'rejoin').length >= 2);
+      await _settle();
+      expect(core.calls.where((x) => x.action == 'set_network_info').last.payload['network'], 999888777);
+
+      final callsAfterBack = h.log.where((x) => x == 'rejoin').length;
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(h.log.where((x) => x == 'rejoin'), hasLength(callsAfterBack), reason: 'polling stops once back on the network');
+    });
+
+    test('#346: rejoin loop stops calling rejoin after rejoinFor gives up and leaves the network', () async {
+      final oldEvery = Connection.rejoinEvery;
+      final oldFor = Connection.rejoinFor;
+      Connection.rejoinEvery = const Duration(milliseconds: 15);
+      Connection.rejoinFor = const Duration(milliseconds: 60);
+      addTearDown(() {
+        Connection.rejoinEvery = oldEvery;
+        Connection.rejoinFor = oldFor;
+      });
+
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+
+      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+      c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
+      c.take(const CoreEvent('reconnecting', data: {}));
+      c.take(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
+
+      await _until(() => !c.joining);
+      expect(h.log.where((x) => x == 'rejoin').length, greaterThanOrEqualTo(2));
+      expect(h.log.last, 'leave');
+      final totalRejoins = h.log.where((x) => x == 'rejoin').length;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(h.log.where((x) => x == 'rejoin'), hasLength(totalRejoins));
     });
   });
 }

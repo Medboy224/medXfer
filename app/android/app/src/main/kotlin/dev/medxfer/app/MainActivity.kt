@@ -226,6 +226,7 @@ class MainActivity : FlutterActivity() {
                             SCAN_REQUEST,
                         )
                     }
+                    "hotspotRejoin" -> join.rejoin { result.success(it) }
                     "hotspotLeave" -> { join.leave(); result.success(null) }
                     "hotspotJoinedNetwork" -> result.success(join.network)
                     // The explorer by categories (WP-B.9).

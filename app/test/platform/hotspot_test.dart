@@ -354,6 +354,24 @@ void main() {
       await expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
       expect(log, ['groupStart', 'hotspotStart', 'hotspotStop', 'hotspotStop']);
     });
+
+    test('#346: rejoin invokes hotspotRejoin on the platform channel and returns its answer', () async {
+      const rejoinChannel = MethodChannel('test/android-hotspot-rejoin');
+      final log = <String>[];
+      var back = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(rejoinChannel, (call) async {
+        log.add(call.method);
+        if (call.method == 'hotspotRejoin') return back;
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(rejoinChannel, null));
+
+      final h = AndroidHotspot(channel: rejoinChannel);
+      expect(await h.rejoin(), isTrue);
+      back = false;
+      expect(await h.rejoin(), isFalse);
+      expect(log, ['hotspotRejoin', 'hotspotRejoin']);
+    });
   });
 
   test('WP-D.4: the band of a frequency', () {

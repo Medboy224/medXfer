@@ -290,7 +290,7 @@ class Connection extends ChangeNotifier {
   Connection(this.core, {this.network = const NoNetworkInfo(), this.hotspot = const NoHotspot()}) {
     _sub = core.events.listen(take);
     // Another Wi-Fi, a hotspot gone: the core gets the interfaces again (DISC-10).
-    _netSub = network.changes.listen((_) => unawaited(pushNetwork()));
+    _netSub = network.changes.listen((_) => unawaited(_onNetworkChanged()));
   }
 
   StreamSubscription<void>? _netSub;
@@ -872,10 +872,16 @@ class Connection extends ChangeNotifier {
     await pushNetwork();
   }
 
+  Future<void> _onNetworkChanged() async {
+    await pushNetwork();
+    // Android reports a lost joined network via network.changes before TCP times out (#346).
+    if (_joined != null && hotspot.canJoin && (_session != null || _reconnecting) && await hotspot.joinedNetwork() == 0) {
+      _keepJoined();
+    }
+  }
+
   /// The session lost while on a joined network: this device back on it at once, then every
-  /// [rejoinEvery] until the session is back or the network left. On 17 November 2026 a cut of
-  /// 80 ms sent the computer to its usual network for good: the phone's, a metre away, was
-  /// never joined again, and the session dialed again in vain.
+  /// [rejoinEvery] until the session is back or the network left (#346).
   void _keepJoined() {
     if (_joined == null || !hotspot.canJoin) return;
     unawaited(_rejoin());
@@ -889,6 +895,10 @@ class Connection extends ChangeNotifier {
       if (await hotspot.rejoin() && _joined != null) {
         debugPrint('hotspot: joined again');
         await pushNetwork();
+        if (_session != null && !_reconnecting) {
+          _rejoinTimer?.cancel();
+          _rejoinTimer = null;
+        }
       }
     } on PlatformException catch (e) {
       debugPrint('hotspot: rejoin failed ${e.code}');
