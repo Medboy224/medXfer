@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -80,6 +81,26 @@ void main() {
     expect(nm.calls, contains('nmcli connection delete medxfer-hotspot'));
   });
 
+  test('#343: Linux, stop while nmcli hotspot creation is in flight tears down the late hotspot', () async {
+    final nm = _Nmcli();
+    final hotspotDone = Completer<ProcessResult>();
+    final calls = <String>[];
+    final h = LinuxHotspot(run: (exe, args) {
+      final line = '$exe ${args.join(' ')}';
+      calls.add(line);
+      if (line.contains('device wifi hotspot')) return hotspotDone.future;
+      return nm.call(exe, args);
+    });
+
+    final starting = h.start();
+    await Future<void>.delayed(Duration.zero);
+    await h.stop();
+    hotspotDone.complete(ProcessResult(0, 0, '', ''));
+    await expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
+    expect(calls.last, 'nmcli connection up TECNO POP 7');
+    expect(calls.where((c) => c == 'nmcli connection delete medxfer-hotspot').length, greaterThanOrEqualTo(2));
+  });
+
   group('WP-C.5: Windows', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     const channel = MethodChannel('dev.medxfer.app/hotspot');
@@ -150,6 +171,30 @@ void main() {
       expect(info.net!.addrs, ['192.168.49.23/24']);
       await h.leave();
       expect(calls, ['join', 'leave']);
+    });
+
+    test('#343: stop while Windows start is in flight stops a late result without starting DHCP', () async {
+      final startGate = Completer<Map<String, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'start') return startGate.future;
+        return null;
+      });
+      var dhcpStarted = false;
+      final h = WindowsHotspot(addressServer: (server, prefix) async {
+        dhcpStarted = true;
+        return () {};
+      });
+
+      final starting = h.start();
+      await Future<void>.delayed(Duration.zero);
+      await h.stop();
+      expect(calls, ['start', 'stop']);
+
+      startGate.complete({'name': 'Local Area Connection* 2', 'index': 25, 'address': '169.254.1.1', 'prefix': 16, 'windowsDhcp': false});
+      await expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
+      expect(dhcpStarted, isFalse);
+      expect(calls, ['start', 'stop', 'stop']);
     });
   });
 
@@ -242,6 +287,72 @@ void main() {
       final info = await AndroidHotspot(channel: noAddrChannel).start();
       expect((info.ssid, info.address), ('AndroidShare_1732', '10.46.56.232'));
       expect(log, ['groupStart', 'groupStop', 'hotspotStart']);
+    });
+
+    test('#343: stop while groupStart is in flight calls groupStop and never falls back to hotspotStart', () async {
+      const cancelChannel = MethodChannel('test/android-hotspot-cancel-group');
+      final log = <String>[];
+      final groupGate = Completer<Map<Object?, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(cancelChannel, (call) async {
+        log.add(call.method);
+        if (call.method == 'groupStart') return groupGate.future;
+        if (call.method == 'groupStop' && !groupGate.isCompleted) {
+          groupGate.completeError(PlatformException(code: 'group', message: 'stopped'));
+        }
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(cancelChannel, null));
+
+      final h = AndroidHotspot(channel: cancelChannel);
+      final starting = h.start();
+      final expectation = expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
+      await Future<void>.delayed(Duration.zero);
+      await h.stop();
+      await expectation;
+      expect(log, ['groupStart', 'groupStop']);
+    });
+
+    test('#343: stop while groupStart resolves late tears down the group without falling back', () async {
+      const lateChannel = MethodChannel('test/android-hotspot-late-group');
+      final log = <String>[];
+      final groupGate = Completer<Map<Object?, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(lateChannel, (call) async {
+        log.add(call.method);
+        if (call.method == 'groupStart') return groupGate.future;
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(lateChannel, null));
+
+      final h = AndroidHotspot(channel: lateChannel);
+      final starting = h.start();
+      await Future<void>.delayed(Duration.zero);
+      await h.stop();
+      groupGate.complete({'ssid': 'DIRECT-KQ-medXfer', 'passphrase': 'secret', 'security': 1, 'frequency': 5180, 'address': '192.168.49.1'});
+      await expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
+      expect(log, ['groupStart', 'groupStop', 'groupStop']);
+    });
+
+    test('#343: stop while hotspotStart fallback is in flight calls hotspotStop and tears down a late result', () async {
+      const fallbackChannel = MethodChannel('test/android-hotspot-cancel-local');
+      final log = <String>[];
+      final localGate = Completer<Map<Object?, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(fallbackChannel, (call) async {
+        log.add(call.method);
+        return switch (call.method) {
+          'groupStart' => throw PlatformException(code: 'group', message: 'wifi_off'),
+          'hotspotStart' => localGate.future,
+          _ => null,
+        };
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(fallbackChannel, null));
+
+      final h = AndroidHotspot(channel: fallbackChannel);
+      final starting = h.start();
+      await Future<void>.delayed(Duration.zero);
+      await h.stop();
+      localGate.complete({'ssid': 'AndroidShare_1732', 'passphrase': 'secret', 'security': 2, 'address': '10.46.56.232'});
+      await expectLater(starting, throwsA(isA<PlatformException>().having((e) => e.message, 'message', 'stopped')));
+      expect(log, ['groupStart', 'hotspotStart', 'hotspotStop', 'hotspotStop']);
     });
   });
 

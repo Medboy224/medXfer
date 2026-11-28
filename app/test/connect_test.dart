@@ -1,5 +1,7 @@
 // The screens of WP-B.2 on the fake core: Connect, the session banner, what the other device
 // asks of this user, the refusal of ID-05, the trusted devices.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -489,4 +491,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(core.calls.last.payload['uri'], link);
   });
+
+  testWidgets('#343: leaving HotspotScreen while starting cancels the network and re-opening works cleanly', (tester) async {
+    final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+    final h = _SlowHotspot();
+    final (_, state) = await _app(tester, core, hotspot: h);
+
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hotspot-start')));
+    Future<void> pumpABit() async {
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+    await pumpABit();
+    expect(find.text('Préparation du réseau…'), findsOneWidget);
+    expect(h.pendingStarts, hasLength(1));
+
+    // Leave while start() is still pending: HotspotScreen closes and stop() runs at once.
+    // ConnectScreen shows _HotspotCard's spinner while the cancelled start is settling, so pump instead of settling.
+    await tester.tap(find.descendant(of: find.byType(HotspotScreen), matching: find.byType(BackButton)));
+    await pumpABit();
+    expect(find.byType(HotspotScreen), findsNothing);
+    expect(h.log, contains('stop'));
+
+    // Late answer from the cancelled start: torn down, no active hotspot, no error snackbar.
+    h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-OLD-medXfer', passphrase: 'old', security: 1, address: '192.168.49.1'));
+    await tester.pumpAndSettle();
+    expect(state.connection.myHotspot, isNull);
+    expect(find.byType(SnackBar), findsNothing);
+
+    // Re-open: starts a fresh network and shows its QR code.
+    await tester.tap(find.byKey(const Key('hotspot-start')));
+    await pumpABit();
+    expect(h.pendingStarts, hasLength(1));
+    h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-NEW-medXfer', passphrase: 'new', security: 1, address: '192.168.49.1'));
+    await pumpABit();
+    expect(find.byKey(const Key('my-qr')), findsOneWidget);
+    expect(state.connection.qrData, contains('ws=DIRECT-NEW-medXfer'));
+
+    await tester.tap(find.descendant(of: find.byType(HotspotScreen), matching: find.byType(BackButton)));
+    await tester.pumpAndSettle();
+    expect(state.connection.myHotspot, isNull);
+  });
+}
+
+class _SlowHotspot extends _Hotspot {
+  final log = <String>[];
+  final pendingStarts = <Completer<HotspotInfo>>[];
+
+  @override
+  Future<HotspotInfo> start({bool fiveGhz = true}) {
+    log.add('start');
+    final c = Completer<HotspotInfo>();
+    pendingStarts.add(c);
+    return c.future;
+  }
+
+  @override
+  Future<void> stop() async => log.add('stop');
 }

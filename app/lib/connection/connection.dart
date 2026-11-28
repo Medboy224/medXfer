@@ -332,6 +332,12 @@ class Connection extends ChangeNotifier {
   bool _hotspotWifiOff = false;
   bool _hotspotLowBand = false; // asked at 2.4 GHz, until stopped (setHotspotFiveGhz)
   bool _cannotCreate = false;
+  int _hotspotGen = 0;
+  Future<void>? _hotspotStart;
+  int _hotspotStartGen = -1;
+  Future<void>? _hotspotStop;
+  bool _hotspotCallInFlight = false;
+  bool _disposed = false;
   Timer? _hotspotGiveUp; // this device's network kept after its session was lost
   bool _hotspotOtherWifi = false;
   int _otherWifiMhz = 0; // its frequency, for the reports (pushNetwork)
@@ -452,10 +458,12 @@ class Connection extends ChangeNotifier {
   bool Function() hotspotInUse = _notInUse;
   static bool _notInUse() => false;
 
+  bool get _hasOrStartingHotspot => _myHotspot != null || _wantHotspot || _hotspotStart != null;
+
   /// The browser share ended: its network goes too, unless a session or the Connect screen
   /// still has it.
   Future<void> releaseHotspot() async {
-    if (_myHotspot != null && _session == null && !_showing && !_codeOpen && !hotspotInUse()) await stopHotspot();
+    if (_hasOrStartingHotspot && _session == null && !_showing && !_codeOpen && !hotspotInUse()) await stopHotspot();
   }
 
   List<NearbyDevice> get nearby => _nearby;
@@ -523,7 +531,7 @@ class Connection extends ChangeNotifier {
     notifyListeners();
     await _call('set_discoverable', {'on': false});
     await network.multicast(false);
-    if (_myHotspot != null && _session == null && !hotspotInUse()) await stopHotspot();
+    if (_hasOrStartingHotspot && _session == null && !hotspotInUse()) await stopHotspot();
   }
 
   /// Gives the core the interfaces the platform sees (DISC-10). While this device's access point
@@ -582,32 +590,81 @@ class Connection extends ChangeNotifier {
 
   /// One try. [quiet]: a failure is not said (the tries of [_keepHotspot]).
   Future<void> _startHotspot({bool quiet = false}) async {
+    if (!_wantHotspot) return;
+    final gen = _hotspotGen;
+    // Wait for a cancelled start or an in-flight stop to settle before starting again (#343).
+    while (_hotspotStart != null || _hotspotStop != null) {
+      final running = _hotspotStart;
+      if (running != null && _hotspotStartGen == gen) {
+        await running;
+        return;
+      }
+      if (running != null) await running;
+      if (_hotspotStop != null) await _hotspotStop;
+      if (!_wantHotspot || gen != _hotspotGen || _myHotspot != null) return;
+    }
     if (_hotspotBusy || _myHotspot != null) return;
+    final run = _runStartHotspot(gen, quiet: quiet);
+    _hotspotStart = run;
+    _hotspotStartGen = gen;
+    try {
+      await run;
+    } finally {
+      if (identical(_hotspotStart, run)) {
+        _hotspotStart = null;
+        _hotspotStartGen = -1;
+      }
+    }
+  }
+
+  Future<void> _runStartHotspot(int gen, {required bool quiet}) async {
     _hotspotBusy = true;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       if (!await hotspot.permission()) {
+        if (gen != _hotspotGen) return;
         _wantHotspot = false;
         _notices.add(const HotspotFailed(permission: true));
         return;
       }
+      if (gen != _hotspotGen) return;
       // Wi-Fi off: no try, no error; the screen asks for it, the network comes once it is on.
-      _hotspotWifiOff = !await hotspot.wifiOn();
+      final wifiOn = await hotspot.wifiOn();
+      if (gen != _hotspotGen) return;
+      _hotspotWifiOff = !wifiOn;
       if (_hotspotWifiOff) {
         _keepHotspot();
         return;
       }
       final clock = Stopwatch()..start();
-      _myHotspot = await hotspot.start(fiveGhz: !_hotspotLowBand);
+      _hotspotCallInFlight = true;
+      final HotspotInfo info;
+      try {
+        info = await hotspot.start(fiveGhz: !_hotspotLowBand);
+      } finally {
+        _hotspotCallInFlight = false;
+      }
+      if (gen != _hotspotGen) {
+        await hotspot.stop();
+        return;
+      }
+      final otherMhz = await hotspot.otherWifi();
+      if (gen != _hotspotGen) {
+        await hotspot.stop();
+        return;
+      }
+      _myHotspot = info;
       _cannotCreate = false;
-      _otherWifiMhz = await hotspot.otherWifi();
+      _otherWifiMhz = otherMhz;
       _hotspotOtherWifi = _otherWifiMhz > 0;
       debugPrint('hotspot: started, ${_myHotspot!.band?.name ?? 'band unknown'}, ${clock.elapsedMilliseconds} ms, '
           '${_myHotspot!.frequency} MHz, other Wi-Fi ${_otherWifiMhz == 0 ? 'none' : '$_otherWifiMhz MHz'}');
       _hotspotWatch = Timer.periodic(hotspotCheck, (_) => unawaited(_checkHotspot()));
       await pushNetwork();
+      if (gen != _hotspotGen) return;
       if (_codeOpen) await showCode();
     } on PlatformException catch (e) {
+      if (gen != _hotspotGen) return;
       _myHotspot = null;
       if (_refusedCodes.contains(e.code)) _cannotCreate = true;
       debugPrint('hotspot: failed ${e.code} (${e.message ?? ''})');
@@ -617,12 +674,13 @@ class Connection extends ChangeNotifier {
       }
     } finally {
       _hotspotBusy = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
   /// Stops this device's access point; the core gets every interface back.
   Future<void> stopHotspot() async {
+    _hotspotGen++;
     _hotspotGiveUp?.cancel();
     _hotspotGiveUp = null;
     _bleUnjoined?.cancel();
@@ -634,18 +692,33 @@ class Connection extends ChangeNotifier {
     _otherWifiMhz = 0;
     _hotspotRetry?.cancel();
     _hotspotRetry = null;
-    await _dropHotspot();
+    await _dropHotspot(forceStop: _hotspotCallInFlight);
   }
 
-  Future<void> _dropHotspot() async {
+  Future<void> _dropHotspot({bool forceStop = false}) async {
     _hotspotWatch?.cancel();
     _hotspotWatch = null;
-    if (_myHotspot == null) return;
+    final had = _myHotspot != null;
+    if (!had && !forceStop) {
+      if (!_disposed) notifyListeners();
+      return;
+    }
     _myHotspot = null;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+    final stop = _runDropHotspot(had: had);
+    _hotspotStop = stop;
+    try {
+      await stop;
+    } finally {
+      if (identical(_hotspotStop, stop)) _hotspotStop = null;
+    }
+  }
+
+  Future<void> _runDropHotspot({required bool had}) async {
     await hotspot.stop();
+    if (!had || _disposed) return;
     await pushNetwork();
-    if (_codeOpen) await showCode();
+    if (_codeOpen && !_disposed) await showCode();
   }
 
   /// Turns this device's Wi-Fi on, or opens the system's settings for the user to: the network
@@ -716,8 +789,11 @@ class Connection extends ChangeNotifier {
         return;
       }
       await _dropHotspot();
-      _hotspotWifiOff = !await hotspot.wifiOn();
-      notifyListeners();
+      if (!_wantHotspot) return;
+      final wifiOn = await hotspot.wifiOn();
+      if (!_wantHotspot) return;
+      _hotspotWifiOff = !wifiOn;
+      if (!_disposed) notifyListeners();
       _keepHotspot();
     } finally {
       _checkingHotspot = false;
@@ -735,6 +811,7 @@ class Connection extends ChangeNotifier {
         _hotspotRetry = null;
         return;
       }
+      if (_hotspotStart != null) return;
       await _startHotspot(quiet: true);
       if (_myHotspot != null) {
         _hotspotRetry?.cancel();
@@ -1184,6 +1261,9 @@ class Connection extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _hotspotGen++;
+    _wantHotspot = false;
     _connectingLimit?.cancel();
     _scanLimit?.cancel();
     _giveUp?.cancel();

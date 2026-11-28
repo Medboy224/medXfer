@@ -28,6 +28,7 @@ class HotspotScreen extends StatefulWidget {
 class _HotspotScreenState extends State<HotspotScreen> {
   late final Connection _c;
   bool _pinTab = false;
+  bool _left = false;
 
   /// Android names the network itself; a computer's screen needs a larger code.
   bool get _phone => defaultTargetPlatform == TargetPlatform.android;
@@ -42,8 +43,9 @@ class _HotspotScreenState extends State<HotspotScreen> {
   }
 
   Future<void> _start() async {
+    if (!mounted || _left) return;
     await _c.startHotspot();
-    if (!mounted) return;
+    if (!mounted || _left) return;
     // Refused or failed: the notice says why, the Connect screen is back. Waiting for its Wi-Fi,
     // the screen says so and stays.
     if (_c.myHotspot == null && !_c.hotspotWifiOff) {
@@ -53,14 +55,20 @@ class _HotspotScreenState extends State<HotspotScreen> {
     await _c.openCode(); // drawn once the access point exists: the QR code carries it
   }
 
-  @override
-  void dispose() {
-    _c.removeListener(_changed);
-    // Not during the unmount: the model tells its listeners, and the tree is locked now.
+  void _leave() {
+    if (_left) return;
+    _left = true;
+    // Not during unmount or pop: the model tells its listeners, and the tree may be locked.
     scheduleMicrotask(() {
       _c.closeCode();
       if (_c.session == null && !_c.hotspotInUse()) unawaited(_c.stopHotspot()); // nobody joined
     });
+  }
+
+  @override
+  void dispose() {
+    _c.removeListener(_changed);
+    _leave();
     super.dispose();
   }
 
@@ -76,7 +84,11 @@ class _HotspotScreenState extends State<HotspotScreen> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    return Scaffold(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _leave();
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -321,6 +333,7 @@ class _HotspotScreenState extends State<HotspotScreen> {
             ),
           );
         },
+      ),
       ),
     );
   }

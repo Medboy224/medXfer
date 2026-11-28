@@ -179,6 +179,8 @@ class AndroidHotspot implements Hotspot {
   /// The group runs rather than the local hotspot. Each is stopped by its own call: removing a
   /// group that is not ours would end another app's.
   bool _group = false;
+  bool _startingGroup = false;
+  int _gen = 0;
 
   @override
   bool get supported => Platform.isAndroid;
@@ -194,22 +196,36 @@ class AndroidHotspot implements Hotspot {
 
   @override
   Future<HotspotInfo> start({bool fiveGhz = true}) async {
+    final gen = ++_gen;
     // The group first, at the band asked, 2.4 GHz included: the local hotspot dropped a phone
     // whose screen was off each time this phone searched for networks (#256).
     var wifiOff = false;
+    _startingGroup = true;
     try {
       final group = HotspotInfo.fromMap((await channel.invokeMethod<Map<Object?, Object?>>('groupStart', {'band': fiveGhz ? '5' : '2'}))!);
+      if (gen != _gen) {
+        await channel.invokeMethod<void>('groupStop');
+        throw PlatformException(code: 'group', message: 'stopped');
+      }
       if (group.address != null && group.address!.isNotEmpty) {
         _group = true;
         return group;
       }
       await channel.invokeMethod<void>('groupStop');
     } on PlatformException catch (e) {
+      if (gen != _gen || e.message == 'stopped') rethrow;
       // No Wi-Fi Direct, Wi-Fi off, or the radio busy: the local hotspot needs none of them.
       wifiOff = fiveGhz && e.message == 'wifi_off';
+    } finally {
+      if (gen == _gen) _startingGroup = false;
     }
+    if (gen != _gen) throw PlatformException(code: 'hotspot', message: 'stopped');
     _group = false;
     final local = HotspotInfo.fromMap((await channel.invokeMethod<Map<Object?, Object?>>('hotspotStart'))!, wifiOff: wifiOff);
+    if (gen != _gen) {
+      await channel.invokeMethod<void>('hotspotStop');
+      throw PlatformException(code: 'hotspot', message: 'stopped');
+    }
     if (local.address == null || local.address!.isEmpty) {
       await channel.invokeMethod<void>('hotspotStop');
       throw PlatformException(code: 'hotspot', message: 'no_address');
@@ -219,8 +235,10 @@ class AndroidHotspot implements Hotspot {
 
   @override
   Future<void> stop() async {
-    final group = _group;
+    ++_gen;
+    final group = _group || _startingGroup;
     _group = false;
+    _startingGroup = false;
     await channel.invokeMethod<void>(group ? 'groupStop' : 'hotspotStop');
   }
 
@@ -323,6 +341,7 @@ class WindowsHotspot implements Hotspot {
   final MethodChannel channel;
   final AddressServer _addressServer;
   void Function()? _closeDhcp;
+  int _gen = 0;
 
   @override
   bool get supported => true;
@@ -338,10 +357,15 @@ class WindowsHotspot implements Hotspot {
 
   @override
   Future<HotspotInfo> start({bool fiveGhz = true}) async {
+    final gen = ++_gen;
     _closeDhcp?.call();
     _closeDhcp = null;
     final net = drawNetwork();
     final group = (await channel.invokeMapMethod<String, Object?>('start', {'ssid': net.ssid, 'passphrase': net.passphrase}))!;
+    if (gen != _gen) {
+      await channel.invokeMethod<void>('stop');
+      throw PlatformException(code: 'stopped', message: 'stopped');
+    }
     final address = '${group['address']}';
     final prefix = (group['prefix'] as num?)?.toInt() ?? 16;
     // Two servers on one network would answer each other's clients: ours only when Windows
@@ -349,7 +373,13 @@ class WindowsHotspot implements Hotspot {
     final windowsDhcp = group['windowsDhcp'] == true;
     if (!windowsDhcp) {
       try {
-        _closeDhcp = await _addressServer(InternetAddress(address), prefix);
+        final close = await _addressServer(InternetAddress(address), prefix);
+        if (gen != _gen) {
+          close();
+          await channel.invokeMethod<void>('stop');
+          throw PlatformException(code: 'stopped', message: 'stopped');
+        }
+        _closeDhcp = close;
       } on SocketException catch (e) {
         await stop();
         throw PlatformException(code: 'hotspot', message: 'no address server: ${e.message}');
@@ -370,6 +400,7 @@ class WindowsHotspot implements Hotspot {
 
   @override
   Future<void> stop() async {
+    ++_gen;
     _closeDhcp?.call();
     _closeDhcp = null;
     await channel.invokeMethod<void>('stop');
@@ -430,6 +461,7 @@ class LinuxHotspot implements Hotspot {
   final Runner _run;
   static const connection = 'medxfer-hotspot';
   String? _previous;
+  int _gen = 0;
 
   @override
   bool get supported => true;
@@ -445,40 +477,69 @@ class LinuxHotspot implements Hotspot {
 
   Future<ProcessResult> _nmcli(List<String> args) => _run('nmcli', args);
 
+  Future<void> _teardown({String? fallbackPrevious}) async {
+    await _nmcli(['connection', 'down', connection]);
+    await _nmcli(['connection', 'delete', connection]);
+    final previous = _previous ?? fallbackPrevious;
+    _previous = null;
+    if (previous != null) await _nmcli(['connection', 'up', previous]);
+  }
+
   @override
   Future<HotspotInfo> start({bool fiveGhz = true}) async {
+    final gen = ++_gen;
     final devices = await _nmcli(['-t', '-f', 'DEVICE,TYPE', 'device']);
+    if (gen != _gen) throw PlatformException(code: 'stopped', message: 'stopped');
     final device = [
       for (final l in '${devices.stdout}'.split('\n'))
         if (l.endsWith(':wifi')) l.substring(0, l.length - ':wifi'.length),
     ].firstOrNull;
     if (devices.exitCode != 0 || device == null) throw PlatformException(code: 'hotspot', message: 'no Wi-Fi device');
     final active = await _nmcli(['-t', '-f', 'NAME,DEVICE', 'connection', 'show', '--active']);
-    _previous = [
+    if (gen != _gen) throw PlatformException(code: 'stopped', message: 'stopped');
+    final previous = [
       for (final l in '${active.stdout}'.split('\n'))
         if (l.endsWith(':$device')) l.substring(0, l.length - ':$device'.length).replaceAll('\\:', ':'),
     ].firstOrNull;
+    _previous = previous;
     await _nmcli(['connection', 'delete', connection]); // left by an earlier run, if any
+    if (gen != _gen) throw PlatformException(code: 'stopped', message: 'stopped');
     final net = drawNetwork();
     final up = await _nmcli([
       'device', 'wifi', 'hotspot', 'ifname', device, 'con-name', connection, //
       'ssid', net.ssid, 'band', 'bg', 'password', net.passphrase,
     ]);
+    if (gen != _gen) {
+      await _teardown(fallbackPrevious: previous);
+      throw PlatformException(code: 'stopped', message: 'stopped');
+    }
     if (up.exitCode != 0) {
-      await stop();
+      await _teardown(fallbackPrevious: previous);
       throw PlatformException(code: 'hotspot', message: '${up.stderr}'.trim());
     }
     String? cidr;
     for (var i = 0; i < 20 && (cidr == null || cidr.isEmpty); i++) {
+      if (gen != _gen) {
+        await _teardown(fallbackPrevious: previous);
+        throw PlatformException(code: 'stopped', message: 'stopped');
+      }
       final ip = await _nmcli(['-g', 'IP4.ADDRESS', 'connection', 'show', connection]);
       cidr = '${ip.stdout}'.split('\n').first.split('|').first.trim();
       if (cidr.isEmpty) await Future<void>.delayed(const Duration(milliseconds: 500));
     }
+    if (gen != _gen) {
+      await _teardown(fallbackPrevious: previous);
+      throw PlatformException(code: 'stopped', message: 'stopped');
+    }
     if (cidr == null || !cidr.contains('/')) {
-      await stop();
+      await _teardown(fallbackPrevious: previous);
       throw PlatformException(code: 'hotspot', message: 'the network has no address');
     }
     final index = (await NetworkInterface.list(includeLinkLocal: true)).where((i) => i.name == device).map((i) => i.index).firstOrNull ?? 0;
+    if (gen != _gen) {
+      await _teardown(fallbackPrevious: previous);
+      throw PlatformException(code: 'stopped', message: 'stopped');
+    }
     return HotspotInfo(
       ssid: net.ssid,
       passphrase: net.passphrase,
@@ -491,11 +552,8 @@ class LinuxHotspot implements Hotspot {
 
   @override
   Future<void> stop() async {
-    await _nmcli(['connection', 'down', connection]);
-    await _nmcli(['connection', 'delete', connection]);
-    final previous = _previous;
-    _previous = null;
-    if (previous != null) await _nmcli(['connection', 'up', previous]);
+    ++_gen;
+    await _teardown();
   }
 
   @override
