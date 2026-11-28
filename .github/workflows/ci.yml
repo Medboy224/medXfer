@@ -66,9 +66,14 @@ jobs:
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           sc="$(go env GOPATH)/bin/staticcheck"
           { "$sc" ./... || true; "$sc" -tags diag ./... || true; } | sort -u | bash scripts/gh-warnings.sh staticcheck
+      # GitHub shows 10 warnings of a step: the whole list goes to the job summary too.
       - name: Exigences de la bible marquées ✅ sans test
         shell: bash
-        run: go run ./scripts/bibletrace | bash scripts/gh-warnings.sh bible
+        run: |
+          go run ./scripts/bibletrace > bible.txt
+          bash scripts/gh-warnings.sh bible < bible.txt
+          { echo "### Exigences de la bible sans test qui les cite"; echo
+            if [ -s bible.txt ]; then sed 's/^/- /' bible.txt; else echo "Aucune."; fi; echo; } >> "$GITHUB_STEP_SUMMARY"
       - name: Taille de la PR, hors tests et golden
         if: github.event_name == 'pull_request'
         shell: bash
