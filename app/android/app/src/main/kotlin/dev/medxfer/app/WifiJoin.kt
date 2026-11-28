@@ -11,15 +11,10 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Handler
 import android.os.Looper
 
-// Joining another device's access point from the app (WP-B.7): the QR gives the network's name
-// and passphrase; Android asks the user once, then the app's own sockets go through that network
-// (bindProcessToNetwork). The core's Go sockets do not see that binding: the network's handle
-// goes to the core (set_network_info, hotspotJoinedNetwork), which ties them itself
-// (pkg/netbind, J6c). The rest of the phone keeps its connection.
-//
-// A network lost while still wanted is asked for again at once: a Windows computer's network
-// dropped the Galaxy A57 every 2 minutes (J6c), not Zorin. Approved already, Android joins it
-// again without asking the user; changed tells the app, whose core gets the new handle.
+// Joining another device's access point from the app (WP-B.7): Android binds the process to the
+// joined network, and the core receives its handle via set_network_info (pkg/netbind).
+// On loss, this adapter unregisters the callback and notifies Dart (changed) without retrying on
+// its own; Dart drives the retry cadence and give-up via rejoin() and leave() (#346).
 class WifiJoin(context: Context, private val changed: () -> Unit) {
     private val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -32,6 +27,7 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
     private var joined: Network? = null
     private var generation = 0
     private var pending: ((Map<String, Any?>?, String?) -> Unit)? = null
+    private var rejoinPending: ((Boolean) -> Unit)? = null
 
     private fun resolve(gen: Int, data: Map<String, Any?>?, error: String?) {
         if (gen != generation) return
@@ -40,20 +36,23 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
         cb(data, error)
     }
 
+    private fun resolveRejoin(gen: Int, ok: Boolean) {
+        if (gen != generation) return
+        val cb = rejoinPending ?: return
+        rejoinPending = null
+        cb(ok)
+    }
+
     /** The joined network's handle, for the core's sockets; 0 when none. */
     val network: Long get() = joined?.networkHandle ?: 0L
 
     /**
-     * Joins ssid; done gets the network's local address, or an error: "wifi_off" when Wi-Fi is off,
-     * Android refusing the request then (real tests of 29 October 2026). security: as LocalHotspot
-     * reports it. band: the network's ("2", "5", "6"), when the QR gives it; "no_band" when this
-     * radio lacks it.
+     * Joins ssid; done gets the network's local address, or an error ("wifi_off", "no_band",
+     * "unavailable", "lost"). security follows SoftApConfiguration; band is "2", "5" or "6".
      */
     fun join(ssid: String, passphrase: String, security: Int, band: String?, done: (Map<String, Any?>?, String?) -> Unit) {
         leave()
         if (!wifiOn) return done(null, WIFI_OFF)
-        // A radio without the network's band does not see it, and Android only says, after a
-        // search, that it cannot find it (TECNO BF6, real test of 2 November 2026).
         if (band == "5" && !wifi.is5GHzBandSupported || band == "6" && !wifi.is6GHzBandSupported) return done(null, NO_BAND)
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
             if (security == 3) setWpa3Passphrase(passphrase) else setWpa2Passphrase(passphrase)
@@ -65,11 +64,26 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
             .build()
         request = r
         pending = done
-        ask(r, hasInitial = true, gen = generation)
+        ask(r, isInitial = true, gen = generation, timeoutMs = INITIAL_TIMEOUT_MS)
     }
 
-    // hasInitial: resolves the initial join's MethodChannel callback; false on reconnects after onLost.
-    private fun ask(r: NetworkRequest, hasInitial: Boolean, gen: Int) {
+    /**
+     * Runs a single reconnect attempt for the last joined network (#346).
+     * Reports false when already connected, left, Wi-Fi off, busy, or if this attempt times out.
+     */
+    fun rejoin(done: (Boolean) -> Unit) {
+        val r = request
+        if (joined != null || r == null || !wifiOn || pending != null || rejoinPending != null) {
+            return done(false)
+        }
+        callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        callback = null
+        val gen = ++generation
+        rejoinPending = done
+        ask(r, isInitial = false, gen = gen, timeoutMs = REJOIN_TIMEOUT_MS)
+    }
+
+    private fun ask(r: NetworkRequest, isInitial: Boolean, gen: Int, timeoutMs: Int) {
         if (gen != generation) return
         var fallbackAddress: Runnable? = null
         fun cancelFallback() {
@@ -77,21 +91,24 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
             fallbackAddress = null
         }
         fun deliver(address: String?) {
-            if (!hasInitial || gen != generation) return
+            if (gen != generation) return
             cancelFallback()
-            resolve(gen, mapOf("address" to address, "interfaces" to LocalHotspot.interfaces()), null)
+            if (isInitial) {
+                resolve(gen, mapOf("address" to address, "interfaces" to LocalHotspot.interfaces()), null)
+            } else {
+                resolveRejoin(gen, true)
+            }
         }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = main.post {
                 if (gen != generation || callback !== this) return@post
                 cm.bindProcessToNetwork(network)
                 joined = network
-                if (!hasInitial) return@post changed()
                 val address = cm.getLinkProperties(network)?.linkAddresses
                     ?.firstOrNull { it.address is java.net.Inet4Address }?.address?.hostAddress
                 if (address != null) {
                     deliver(address)
-                } else if (pending != null && fallbackAddress == null) {
+                } else if ((pending != null || rejoinPending != null) && fallbackAddress == null) {
                     val wait = Runnable { deliver(null) }
                     fallbackAddress = wait
                     main.postDelayed(wait, 2_000L)
@@ -99,7 +116,7 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
             }.let { }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = main.post {
-                if (gen != generation || callback !== this || !hasInitial || pending == null || joined != network) return@post
+                if (gen != generation || callback !== this || (pending == null && rejoinPending == null) || joined != network) return@post
                 val address = linkProperties.linkAddresses
                     .firstOrNull { it.address is java.net.Inet4Address }?.address?.hostAddress ?: return@post
                 deliver(address)
@@ -109,8 +126,13 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
                 if (gen != generation || callback !== this) return@post
                 cancelFallback()
                 callback = null
-                request = null
-                if (hasInitial) resolve(gen, null, "unavailable") // refused by the user, or not found
+                if (isInitial) {
+                    request = null
+                    resolve(gen, null, "unavailable") // refused by the user, or not found
+                } else {
+                    // Keep request so Dart's retry loop can try again or call leave() (#346).
+                    resolveRejoin(gen, false)
+                }
             }.let { }
 
             override fun onLost(network: Network) = main.post {
@@ -118,41 +140,57 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
                 cancelFallback()
                 cm.bindProcessToNetwork(null)
                 joined = null
-                if (hasInitial && pending != null) {
+                callback = null
+                runCatching { cm.unregisterNetworkCallback(this) }
+                if (isInitial && pending != null) {
                     // Initial join failed before answering: leave cleanly so no request lingers in background.
                     generation++
                     request = null
-                    callback = null
-                    runCatching { cm.unregisterNetworkCallback(this) }
                     val prev = pending
                     pending = null
                     prev?.invoke(null, "lost")
                     return@post
                 }
+                if (!isInitial && rejoinPending != null) {
+                    resolveRejoin(gen, false)
+                    return@post
+                }
                 changed()
-                val again = request ?: return@post // left on purpose
-                runCatching { cm.unregisterNetworkCallback(this) }
-                ask(again, hasInitial = false, gen = gen)
             }.let { }
         }
         callback = cb
-        cm.requestNetwork(r, cb, 60_000)
+        try {
+            cm.requestNetwork(r, cb, timeoutMs)
+        } catch (e: Exception) {
+            callback = null
+            if (isInitial) {
+                request = null
+                resolve(gen, null, e.message ?: "failed")
+            } else {
+                resolveRejoin(gen, false)
+            }
+        }
     }
 
     fun leave() {
         generation++
         val prev = pending
         pending = null
+        val prevRejoin = rejoinPending
+        rejoinPending = null
         request = null
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         callback = null
         joined = null
         cm.bindProcessToNetwork(null)
         prev?.invoke(null, "cancelled")
+        prevRejoin?.invoke(false)
     }
 
     companion object {
         const val WIFI_OFF = "wifi_off"
         const val NO_BAND = "no_band"
+        private const val INITIAL_TIMEOUT_MS = 60_000
+        private const val REJOIN_TIMEOUT_MS = 15_000
     }
 }
