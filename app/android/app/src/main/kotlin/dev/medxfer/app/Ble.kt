@@ -73,23 +73,70 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
     private val parked = mutableMapOf<String, MutableList<Pair<Int, Int>>>() // reads before the answer: (request, offset)
     private val clientsOf = mutableMapOf<String, BluetoothDevice>()
 
-    // Bluetooth turned off takes the server, the advertisement and the scan with it: made again
-    // at the next start.
+    private var radioGen = 0
+    private var lastRadioOn: Boolean? = null
+
+    // Bluetooth turned off takes the server, the advertisement and the scan with it: reset here
+    // and report the radio state to Dart so BleLink shows bluetooth_off and restarts on STATE_ON (#344).
     private val radio = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_ON) != BluetoothAdapter.STATE_TURNING_OFF) return
-            server?.close()
-            server = null
-            advertising = null
-            scanning = null
-            writes.clear()
-            replies.clear()
-            parked.clear()
-            clientsOf.clear()
-            seenAt.clear()
-            for (c in clients.values.toList()) c.close("bluetooth_off")
-            clients.clear()
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    radioGen++
+                    resetForRadioOff()
+                    if (lastRadioOn != false) {
+                        lastRadioOn = false
+                        emit("radio", mapOf("on" to false))
+                    }
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    val gen = ++radioGen
+                    notifyRadioOn(gen, tries = 10)
+                }
+            }
         }
+    }
+
+    private fun resetForRadioOff() {
+        try {
+            server?.close()
+        } catch (_: Exception) {
+        }
+        server = null
+        advertising = null
+        scanning = null
+        writes.clear()
+        replies.clear()
+        parked.clear()
+        clientsOf.clear()
+        seenAt.clear()
+        for (c in clients.values.toList()) c.close("bluetooth_off")
+        clients.clear()
+    }
+
+    // Wait briefly after STATE_ON until LE scanner/advertiser are exposed so start() does not latch scanOnly.
+    private fun notifyRadioOn(gen: Int, tries: Int) {
+        if (gen != radioGen) return
+        val a = manager?.adapter ?: return
+        if (!a.isEnabled) return
+        val ready = a.bluetoothLeScanner != null && (!a.isMultipleAdvertisementSupported || a.bluetoothLeAdvertiser != null)
+        if (!ready && tries > 1) {
+            main.postDelayed({ notifyRadioOn(gen, tries - 1) }, 100)
+            return
+        }
+        if (lastRadioOn != true) {
+            lastRadioOn = true
+            emit("radio", mapOf("on" to true))
+        }
+    }
+
+    fun close() {
+        radioGen++
+        try {
+            app.unregisterReceiver(radio)
+        } catch (_: Exception) {
+        }
+        stop()
     }
 
     init {
@@ -113,18 +160,26 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         val a = manager?.adapter ?: return done("unsupported")
         if (!a.isEnabled) return done("bluetooth_off")
         if (advertise && advertising == null) {
-            val error = serve(a.bluetoothLeAdvertiser ?: return done("no_advertiser"))
+            val error = try {
+                serve(a.bluetoothLeAdvertiser ?: return done(if (a.isEnabled) "no_advertiser" else "bluetooth_off"))
+            } catch (_: IllegalStateException) {
+                "bluetooth_off"
+            }
             if (error != null) return done(error)
         }
         if (scan && scanning == null) {
-            val scanner = a.bluetoothLeScanner ?: return done("no_scanner")
+            val scanner = a.bluetoothLeScanner ?: return done(if (a.isEnabled) "no_scanner" else "bluetooth_off")
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, r: ScanResult) = main.post { seen(r) }.let { }
                 override fun onScanFailed(errorCode: Int) = main.post { emit("scan_failed", mapOf("code" to errorCode)) }.let { }
             }
             // Filtered on the service: Android stops unfiltered scans when the screen goes off.
             val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()
-            scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+            try {
+                scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+            } catch (_: IllegalStateException) {
+                return done("bluetooth_off")
+            }
             scanning = cb
         }
         done(null)
@@ -164,9 +219,19 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
     }
 
     fun stop() {
-        advertising?.let { manager?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) }
+        advertising?.let {
+            try {
+                manager?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(it)
+            } catch (_: Exception) {
+            }
+        }
         advertising = null
-        scanning?.let { manager?.adapter?.bluetoothLeScanner?.stopScan(it) }
+        scanning?.let {
+            try {
+                manager?.adapter?.bluetoothLeScanner?.stopScan(it)
+            } catch (_: Exception) {
+            }
+        }
         scanning = null
         for ((conn, list) in parked) {
             val device = clientsOf[conn] ?: continue

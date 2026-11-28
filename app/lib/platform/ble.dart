@@ -58,6 +58,12 @@ class BleFailed extends BleEvent {
   final int code;
 }
 
+/// The Bluetooth radio turned on or off (#344).
+class BleRadioState extends BleEvent {
+  const BleRadioState({required this.enabled});
+  final bool enabled;
+}
+
 /// The Wi-Fi bands this device can create a network on and join one on (bit 0: 2.4 GHz, bit 1:
 /// 5 GHz), as the core's ble_server and ble_client take them.
 typedef WifiBands = ({int create, int join});
@@ -112,6 +118,7 @@ class ChannelBle implements Ble {
         'closed' => BleClosed('${m['conn']}'),
         'advertise_failed' => BleFailed('advertise', (m['code'] as num?)?.toInt() ?? 0),
         'scan_failed' => BleFailed('scan', (m['code'] as num?)?.toInt() ?? 0),
+        'radio' => BleRadioState(enabled: m['on'] == true),
         _ => null,
       };
       if (e != null) _events.add(e);

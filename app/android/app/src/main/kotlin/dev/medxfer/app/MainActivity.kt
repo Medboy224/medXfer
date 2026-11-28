@@ -30,7 +30,8 @@ class MainActivity : FlutterActivity() {
     private val bleProbe by lazy { BleProbe(this) }
     private var bleChannel: MethodChannel? = null
     // The path by BLE (WP-D.3): its events go to Dart on its own channel.
-    private val ble by lazy { Ble(this) { name, args -> runOnUiThread { bleChannel?.invokeMethod("event", args + ("event" to name)) } } }
+    private val bleLazy = lazy { Ble(this) { name, args -> runOnUiThread { bleChannel?.invokeMethod("event", args + ("event" to name)) } } }
+    private val ble by bleLazy
     private val network by lazy { Network(this) }
     private val storage by lazy { Storage(this) }
     private val library by lazy { Library(this) }
@@ -410,6 +411,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (bleLazy.isInitialized()) ble.close()
         library.unwatch()
         pdf.closeAll()
         super.onDestroy()

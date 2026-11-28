@@ -844,4 +844,110 @@ void main() {
     expect(hotspot.joins, isEmpty);
     expect(steps('ble_server').last['outcome'], 3);
   });
+
+  group('#344: Bluetooth radio turned off and back on while on the screen', () {
+    test('#344: radio off switches to bluetooth_off and clears devices; radio on restarts BLE automatically', () async {
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+      });
+      await link.start();
+      radio.add(const BleSeen('11:11', -60));
+      await _settle();
+      expect(link.devices.map((d) => d.name), ['medXfer-6e2a']);
+
+      radio
+        ..on = false
+        ..started = false
+        ..add(const BleRadioState(enabled: false));
+      await _settle();
+      expect((link.running, link.problem), (false, 'bluetooth_off'));
+      expect(link.devices, isEmpty);
+
+      radio
+        ..on = true
+        ..add(const BleRadioState(enabled: true));
+      await _settle();
+      expect((link.running, link.problem, radio.started), (true, null, true));
+
+      radio.add(const BleSeen('22:22', -55));
+      await _settle();
+      expect(link.devices.map((d) => d.name), ['medXfer-6e2a']);
+    });
+
+    test('#344: started while Bluetooth was already off restarts automatically when the radio turns on', () async {
+      radio.on = false;
+      await connection.openConnect();
+      await _settle();
+      expect((link.running, link.problem), (false, 'bluetooth_off'));
+
+      radio
+        ..on = true
+        ..add(const BleRadioState(enabled: true));
+      await _settle();
+      expect((link.running, link.problem, radio.started), (true, null, true));
+    });
+
+    test('#344: radio on does not start BLE when stopped (DISC-05) or paused during a session (D3)', () async {
+      // Stopped: never starts behind the user's back.
+      radio
+        ..on = false
+        ..add(const BleRadioState(enabled: false));
+      await _settle();
+      radio
+        ..on = true
+        ..add(const BleRadioState(enabled: true));
+      await _settle();
+      expect((link.running, radio.started), (false, false));
+
+      // Open then closed while Bluetooth is off: radio on later must not start BLE.
+      radio.on = false;
+      await connection.openConnect();
+      await _settle();
+      await connection.closeConnect();
+      await _settle();
+      radio
+        ..on = true
+        ..add(const BleRadioState(enabled: true));
+      await _settle();
+      expect((link.running, radio.started), (false, false));
+
+      // Paused during a session: radio toggle must not restart BLE until the session ends.
+      await connection.openConnect();
+      await _settle();
+      expect(link.running, isTrue);
+      connection.take(const CoreEvent('paired', data: {'ip': '10.34.109.23', 'device_name': 'PC'}));
+      await _settle();
+      expect((link.running, link.paused), (false, true));
+      radio
+        ..on = false
+        ..add(const BleRadioState(enabled: false));
+      await _settle();
+      radio
+        ..on = true
+        ..add(const BleRadioState(enabled: true));
+      await _settle();
+      expect((link.running, radio.started, link.paused), (false, false, true));
+    });
+
+    test('#344: ChannelBle decodes radio events from the platform channel', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const ch = MethodChannel('test/ble-radio');
+      final channelBle = ChannelBle(channel: ch);
+      final received = <BleEvent>[];
+      final sub = channelBle.events.listen(received.add);
+      addTearDown(sub.cancel);
+
+      Future<void> send(Map<String, Object?> args) async {
+        final call = const StandardMethodCodec().encodeMethodCall(MethodCall('event', args));
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(ch.name, call, (_) {});
+      }
+
+      await send({'event': 'radio', 'on': false});
+      await send({'event': 'radio', 'on': true});
+      await _settle();
+      expect(received, hasLength(2));
+      expect((received[0] as BleRadioState).enabled, isFalse);
+      expect((received[1] as BleRadioState).enabled, isTrue);
+    });
+  });
 }

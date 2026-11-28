@@ -29,7 +29,7 @@ class _TestFolders implements Folders {
 /// The radio: the permission granted or not, the devices it sees.
 class _Radio implements Ble {
   final _events = StreamController<BleEvent>.broadcast();
-  bool allowed = true, started = false;
+  bool on = true, allowed = true, started = false;
   bool canAdvertise = true; // no peripheral role: Windows says no_advertiser
   int asked = 0;
   bool dropping = false; // out of reach: each exchange fails
@@ -39,7 +39,7 @@ class _Radio implements Ble {
   @override
   bool get supported => true;
   @override
-  Future<bool> enabled() async => true;
+  Future<bool> enabled() async => on;
   @override
   Future<bool> permission() async {
     asked++;
@@ -49,7 +49,7 @@ class _Radio implements Ble {
   @override
   Future<bool> granted() async => allowed;
   @override
-  Future<bool> turnOn() async => true;
+  Future<bool> turnOn() async => on = true;
   @override
   Future<void> start({bool advertise = true, bool scan = true}) async {
     if (advertise && !canAdvertise) throw PlatformException(code: 'no_advertiser');
@@ -217,6 +217,45 @@ void main() {
     await _reveal(tester, find.byKey(const Key('ble-status')));
     expect(find.textContaining("ne peut pas s'annoncer"), findsOneWidget);
     radio.add(const BleSeen('11:11', -50));
+    await tester.pumpAndSettle();
+    await _reveal(tester, find.text('medXfer-6e2a'));
+    expect(find.text('medXfer-6e2a'), findsOneWidget);
+  });
+
+  testWidgets('#344: turning Bluetooth off shows the off banner and button; turning it back on restarts BLE on screen', (tester) async {
+    final radio = _Radio();
+    final core = _core({
+      'recognize': {'suffix': '6e2a', 'trusted': false},
+    });
+    await _app(tester, core, radio);
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pumpAndSettle();
+
+    radio.add(const BleSeen('11:11', -60));
+    await tester.pumpAndSettle();
+    await _reveal(tester, find.text('medXfer-6e2a'));
+    expect(find.text('medXfer-6e2a'), findsOneWidget);
+
+    // Bluetooth turned off from quick settings: peer disappears, banner and Turn On button appear.
+    radio
+      ..on = false
+      ..started = false
+      ..add(const BleRadioState(enabled: false));
+    await tester.pumpAndSettle();
+    expect(find.text('medXfer-6e2a'), findsNothing);
+    await _reveal(tester, find.byKey(const Key('ble-status')));
+    expect(find.textContaining('Bluetooth'), findsWidgets);
+    expect(find.byKey(const Key('ble-action')), findsOneWidget);
+
+    // Bluetooth turned back on from quick settings: banner goes, BLE restarts without leaving the screen.
+    radio
+      ..on = true
+      ..add(const BleRadioState(enabled: true));
+    await tester.pumpAndSettle();
+    expect(radio.started, isTrue);
+    expect(find.byKey(const Key('ble-status')), findsNothing);
+
+    radio.add(const BleSeen('22:22', -55));
     await tester.pumpAndSettle();
     await _reveal(tester, find.text('medXfer-6e2a'));
     expect(find.text('medXfer-6e2a'), findsOneWidget);

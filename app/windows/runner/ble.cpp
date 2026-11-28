@@ -139,20 +139,70 @@ Ble::~Ble() {
     std::lock_guard<std::mutex> lock(gate_->mu);
     gate_->alive.store(false);
   }
+  if (radio_ && radio_token_.value != 0) {
+    try {
+      radio_.StateChanged(radio_token_);
+    } catch (...) {
+    }
+    radio_token_ = {};
+  }
+  radio_ = nullptr;
   Stop();
   provider_ = nullptr;
+  call_ = nullptr;
+}
+
+void Ble::WatchRadio(Radio const& radio, std::shared_ptr<Gate> gate) {
+  if (!radio || radio_) return;
+  radio_ = radio;
+  last_radio_on_ = radio.State() == RadioState::On;
+  try {
+    radio_token_ = radio_.StateChanged([this, gate](Radio const& r, auto&&) {
+      if (gate->alive.load()) OnRadioStateChanged(r.State() == RadioState::On, gate);
+    });
+  } catch (...) {
+    radio_ = nullptr;
+    radio_token_ = {};
+  }
+}
+
+fire_and_forget Ble::OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate) {
+  std::optional<apartment_context> ui;
+  {
+    std::lock_guard<std::mutex> lock(gate->mu);
+    if (!gate->alive.load() || !gate->ui) co_return;
+    ui = gate->ui;
+  }
+  co_await *ui;
+  if (!gate->alive.load()) co_return;
+  if (last_radio_on_.has_value() && *last_radio_on_ == on) co_return;
+  last_radio_on_ = on;
+  if (!on) {
+    Stop();
+    provider_ = nullptr;
+    call_ = nullptr;
+  }
+  emit_("radio", {{V("on"), flutter::EncodableValue(on)}});
 }
 
 fire_and_forget Ble::Enabled(std::function<void(bool on)> done) {
   apartment_context ui;
   auto gate = gate_;
+  {
+    std::lock_guard<std::mutex> lock(gate->mu);
+    gate->ui = ui;
+  }
+  Radio radio{nullptr};
   bool on = false;
   try {
-    if (Radio radio = co_await BluetoothRadio()) on = radio.State() == RadioState::On;
+    radio = co_await BluetoothRadio();
+    if (radio) on = radio.State() == RadioState::On;
   } catch (...) {
   }
   co_await ui;
-  if (gate->alive.load()) done(on);
+  if (!gate->alive.load()) co_return;
+  WatchRadio(radio, gate);
+  done(on);
 }
 
 fire_and_forget Ble::TurnOn(std::function<void(bool on)> done) {
@@ -187,6 +237,7 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
     Radio radio = adapter ? co_await adapter.GetRadioAsync() : nullptr;
     co_await ui;
     if (!gate->alive.load()) co_return;
+    WatchRadio(radio, gate);
     if (!adapter || !adapter.IsLowEnergySupported()) {
       error = "unsupported";
     } else if (!radio || radio.State() != RadioState::On) {
@@ -231,7 +282,10 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
             if (gate->alive.load()) OnRead(args, gate);
           });
           provider.AdvertisementStatusChanged([this, gate](auto&&, GattServiceProviderAdvertisementStatusChangedEventArgs const& e) {
-            if (gate->alive.load() && e.Status() == GattServiceProviderAdvertisementStatus::Aborted) {
+            if (!gate->alive.load() || e.Status() != GattServiceProviderAdvertisementStatus::Aborted) return;
+            if (e.Error() == BluetoothError::RadioNotAvailable) {
+              OnRadioStateChanged(false, gate);
+            } else {
               EmitOnUi("advertise_failed", {{V("code"), flutter::EncodableValue(static_cast<int32_t>(e.Error()))}}, gate);
             }
           });
@@ -283,7 +337,10 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
         if (ours) OnSeen(a.BluetoothAddress(), a.RawSignalStrengthInDBm(), static_cast<int>(a.BluetoothAddressType()), holds, gate);
       });
       watcher.Stopped([this, gate](auto&&, BluetoothLEAdvertisementWatcherStoppedEventArgs const& e) {
-        if (gate->alive.load() && e.Error() != BluetoothError::Success) {
+        if (!gate->alive.load() || e.Error() == BluetoothError::Success) return;
+        if (e.Error() == BluetoothError::RadioNotAvailable) {
+          OnRadioStateChanged(false, gate);
+        } else {
           EmitOnUi("scan_failed", {{V("code"), flutter::EncodableValue(static_cast<int32_t>(e.Error()))}}, gate);
         }
       });
