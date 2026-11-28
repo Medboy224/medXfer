@@ -56,7 +56,14 @@ go test -race -tags diag ./...   # Linux
 GOARCH=386 CGO_ENABLED=0 go test ./...   # 32 bits, comme les téléphones armeabi-v7a
 bash scripts/build-lib.sh --smoke        # la bibliothèque C, appelée par smoke.c
 bash scripts/check-prod-binary.sh        # rien de diag, pprof ou testkit dans le binaire publié
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...   # code mort, erreurs courantes
+go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...    # failles connues de Go et des modules
+go run ./scripts/bibletrace              # exigences ✅ qu'aucun test ne cite
+bash scripts/pr-size.sh origin/main      # lignes de la PR hors tests et golden (600 au plus)
 ```
+
+- **Version de Go :** `go.mod` demande Go 1.25 au minimum (`go`), et compile avec la version de sa ligne `toolchain`, que `go` télécharge seul s'il est plus ancien. Cette ligne suit les correctifs de sécurité de Go.
+- **Les outils de la CI** (lot Revue R-6) : `staticcheck`, la traçabilité de la bible et la taille de la PR donnent des avertissements, pas des erreurs (décision R7) ; la couverture de chaque paquet est dans le résumé du job `tools`. `govulncheck` tourne chaque semaine et sur les PR qui changent `go.mod`, et échoue sur une faille.
 
 - **Golden du schéma :** `MEDXFER_UPDATE_GOLDEN=1 go test ./pkg/core`, seulement pour un changement voulu du schéma.
 - **Scénarios de `xfer ctl`** (`cmd/xfer/testdata/scenarios/*.jsonl`) : ils sont rejoués par le Go et par le faux cœur de l'application (`DEV-17`).
