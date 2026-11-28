@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The Go of go.mod's toolchain line, which go downloads itself if setup-go gave an older one.
+      - run: go version
       - run: go build ./...
       # .gitattributes forces LF in *.go, so gofmt gives the same answer on every OS.
       - shell: bash
