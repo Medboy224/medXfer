@@ -101,10 +101,9 @@ class _Header extends StatelessWidget {
     } else {
       line = a.speedMBps > 0 ? l.speedLine(formatBytes(context, a.speedMBps * 1024 * 1024), formatDuration(context, a.etaSeconds)) : '';
     }
-    // The speed in big figures while data flows (V4); a dash otherwise.
-    // Until the core's first speed (it needs a few samples), the one since the start: the
-    // figure moves with the bar from the first bytes (real test of 17 November).
-    final live = a.speedMBps > 0 ? a.speedMBps : (a.sinceStartMBps ?? 0);
+    // The speed in big figures while data flows (V4); 0 otherwise.
+    // Before the core's first speed, fall back to sinceStartMBps while the link is alive (#352).
+    final live = a.speedMBps > 0 ? a.speedMBps : (a.lost || a.speedSeen ? 0.0 : (a.sinceStartMBps ?? 0.0));
     final flowing = a.stage == Stage.running && !a.paused && live > 0;
     final locale = Localizations.localeOf(context).toLanguageTag();
     String figure(double v) => NumberFormat(v >= 100 ? '0' : '0.0', locale).format(v);

@@ -11,6 +11,7 @@ import 'package:medxfer/platform/folders.dart';
 import 'package:medxfer/platform/storage.dart';
 import 'package:medxfer/settings.dart';
 import 'package:medxfer/transfer/history.dart';
+import 'package:medxfer/transfer/transfers.dart';
 
 class _TestFolders implements Folders {
   const _TestFolders();
@@ -341,6 +342,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('see-transfer')), findsOneWidget);
     expect(find.byKey(const Key('connect')), findsOneWidget);
+  });
+
+  testWidgets('#352: speed drops to 0 when connection is lost or stalls after core speed', (tester) async {
+    final oldHold = Transfers.speedHold;
+    Transfers.speedHold = Duration.zero;
+    addTearDown(() => Transfers.speedHold = oldHold);
+    final core = FakeCore();
+    await _app(tester, core);
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Galaxy'}));
+    core.emit(const CoreEvent('file_offered', data: {'file_name': 'film.mkv', 'file_size': 60 << 20}));
+    core.emit(const CoreEvent('transfer_accepted', data: {}));
+    await tester.pumpAndSettle();
+
+    // Ensure elapsed > 200 ms so sinceStartMBps is non-null once bytes > 0.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+    core.emit(const CoreEvent('transfer_progress', data: {
+      'batch_bytes': 10 << 20,
+      'batch_total_bytes': 60 << 20,
+      'speed_mbps': 15.0,
+      'eta_seconds': 4,
+    }));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Text>(find.byKey(const Key('transfer-speed'))).data, '15,0');
+
+    // Connection lost immediately drops the displayed speed to 0 and remaining time to '—'.
+    core.emit(const CoreEvent('reconnecting', data: {}));
+    await tester.pump();
+    expect(find.text('Connexion perdue avec Galaxy : en attente'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('transfer-speed'))).data, '0');
+    expect(find.text('—'), findsOneWidget);
+
+    // Data flowing while session is lost still shows live speed, then drops to 0 after silence.
+    core.emit(const CoreEvent('transfer_progress', data: {
+      'batch_bytes': 20 << 20,
+      'batch_total_bytes': 60 << 20,
+      'speed_mbps': 12.5,
+      'eta_seconds': 3,
+    }));
+    await tester.pump();
+    expect(find.text('Connexion perdue avec Galaxy : le transfert continue'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('transfer-speed'))).data, '12,5');
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text('Connexion perdue avec Galaxy : en attente'), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('transfer-speed'))).data, '0');
+    expect(find.text('—'), findsOneWidget);
+
+    // Session back, core later reports 0 MB/s after speedHold: must show 0, not sinceStartMBps.
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Galaxy'}));
+    core.emit(const CoreEvent('transfer_progress', data: {
+      'batch_bytes': 20 << 20,
+      'batch_total_bytes': 60 << 20,
+      'speed_mbps': 0.0,
+      'eta_seconds': 0,
+    }));
+    await tester.pump();
+    expect(tester.widget<Text>(find.byKey(const Key('transfer-speed'))).data, '0');
+    expect(find.text('—'), findsOneWidget);
   });
 
   testWidgets('a running transfer left with back stays closed; the bottom bar brings it back', (tester) async {
