@@ -113,6 +113,7 @@ class ActiveTransfer {
     this.stage = Stage.offered,
     this.bytes = 0,
     this.speedMBps = 0,
+    this.speedSeen = false,
     this.etaSeconds = 0,
     this.paused = false,
     this.lost = false,
@@ -129,6 +130,9 @@ class ActiveTransfer {
   final Stage stage;
   final int bytes;
   final double speedMBps;
+
+  /// True once the core has reported a non-zero speed for this transfer (#352).
+  final bool speedSeen;
   final int etaSeconds;
   final bool paused;
 
@@ -167,6 +171,7 @@ class ActiveTransfer {
     int? bytes,
     int? totalBytes,
     double? speedMBps,
+    bool? speedSeen,
     int? etaSeconds,
     bool? paused,
     bool? lost,
@@ -182,6 +187,7 @@ class ActiveTransfer {
     stage: stage ?? this.stage,
     bytes: bytes ?? this.bytes,
     speedMBps: speedMBps ?? this.speedMBps,
+    speedSeen: speedSeen ?? this.speedSeen,
     etaSeconds: etaSeconds ?? this.etaSeconds,
     paused: paused ?? this.paused,
     lost: lost ?? this.lost,
@@ -461,7 +467,7 @@ class Transfers extends ChangeNotifier {
         if (e.name == 'item_failed') _notices.add(FileError(_pathOf(a, m['item_index']), (m['error'] as String?) ?? ''));
       case 'batch_paused_waiting':
         if (a == null || a.stage == Stage.done) return;
-        _active = a.copyWith(items: _merge(a.items, _items(m['items'])), speedMBps: 0);
+        _active = a.copyWith(items: _merge(a.items, _items(m['items'])), speedMBps: 0, etaSeconds: 0);
       case 'transfer_progress':
         // Not once done: the core may still report a transfer the app ended (WP-B.8: a lost
         // session made it "failed", then its progress made it "in progress" again).
@@ -470,9 +476,8 @@ class Transfers extends ChangeNotifier {
           for (final p in (m['items'] as List?) ?? const [])
             if (p is Map<String, Object?>) (p['index'] as num).toInt(): (p['bytes'] as num?)?.toInt() ?? 0,
         };
-        // The bar never goes back for the same batch (real test of 17 November: it went back
-        // and forth on a slow link); a second without data keeps the last speed, said 0 after
-        // [speedHold].
+        // The bar never goes back for the same batch; a short silence keeps the last speed
+        // until [speedHold] elapses.
         final total = (m['batch_total_bytes'] as num?)?.toInt();
         var bytes = (m['batch_bytes'] as num?)?.toInt();
         if (bytes != null && (total == null || total == a.totalBytes) && bytes < a.bytes) bytes = a.bytes;
@@ -488,6 +493,7 @@ class Transfers extends ChangeNotifier {
           bytes: bytes,
           totalBytes: total,
           speedMBps: speed,
+          speedSeen: (speed != null && speed > 0) ? true : null,
           etaSeconds: (m['eta_seconds'] as num?)?.toInt(),
           paused: m['is_paused'] == true,
           items: [
@@ -497,7 +503,7 @@ class Transfers extends ChangeNotifier {
         );
       case 'transfer_paused':
         if (a == null || a.stage == Stage.done) return;
-        _active = a.copyWith(paused: true, speedMBps: 0);
+        _active = a.copyWith(paused: true, speedMBps: 0, etaSeconds: 0);
       case 'transfer_resumed':
         if (a == null || a.stage == Stage.done) return;
         _active = a.copyWith(paused: false);
@@ -524,7 +530,7 @@ class Transfers extends ChangeNotifier {
         _finish(a.copyWith(items: items, bytes: whole ? a.totalBytes : null), whole ? Outcome.completed : Outcome.partial);
       case 'reconnecting':
         if (a == null || a.stage != Stage.running) return;
-        _active = a.copyWith(lost: true, speedMBps: 0);
+        _active = a.copyWith(lost: true, speedMBps: 0, etaSeconds: 0);
       case 'paired':
         if (a == null || !a.lost) return;
         _active = a.copyWith(lost: false);
@@ -534,7 +540,7 @@ class Transfers extends ChangeNotifier {
         // The session timed out: the core keeps the transfer, whose data may come back, and
         // says later how it ended (transfer_failed at worst). Asked for, the end stops it.
         if (m['reason'] == 'connection timed out' && a.stage == Stage.running) {
-          _active = a.copyWith(lost: true, speedMBps: 0);
+          _active = a.copyWith(lost: true, speedMBps: 0, etaSeconds: 0);
         } else {
           _finish(a, Outcome.failed);
         }
