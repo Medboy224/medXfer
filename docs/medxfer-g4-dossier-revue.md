@@ -126,10 +126,11 @@ La spécification complète est au §6.6 de la bible : format, tableau des messa
 
 **Reconnaissance.** L'annonce ne porte que l'UUID du service : un PC Windows ne peut rien y mettre d'autre (sonde WP-D.0).
 - I envoie un défi `c_I`.
-- R répond par 16 étiquettes `HMAC-SHA-256(K_tag, fp_R ‖ c_I)[:8]`, une par appareil de confiance (`K_tag = HKDF(K_AB, "medXfer-ble-v1 tag")`), complétées par des octets aléatoires, dans un ordre aléatoire. Il y joint le suffixe du nom générique, tiré à chaque lancement, et son propre défi `c_R`.
+- R répond par 16 étiquettes `HMAC-SHA-256(K_tag, fp_R ‖ c_I ‖ c_R)[:8]`, une par appareil de confiance (`K_tag = HKDF(K_AB, "medXfer-ble-v2 tag")`), complétées par des octets aléatoires, dans un ordre aléatoire. Il y joint le suffixe du nom générique, tiré à chaque lancement, et son propre défi `c_R`, neuf à chaque réponse.
+- `c_R` entre dans les étiquettes depuis la version 2 des messages (#283) : avec `c_I` seul, choisi par celui qui interroge, le même défi envoyé deux fois faisait revenir les mêmes étiquettes, et un appareil se suivait d'un lieu à l'autre. La version 1 est refusée.
 
 **Appareil de confiance mutuelle** (P3 par BLE) :
-- `K_i2r ‖ K_r2i = HKDF-SHA-256(K_AB, sel = c_I ‖ c_R, "medXfer-ble-v1 trusted" ‖ fp_I ‖ fp_R, 64)` ;
+- `K_i2r ‖ K_r2i = HKDF-SHA-256(K_AB, sel = c_I ‖ c_R, "medXfer-ble-v2 trusted" ‖ fp_I ‖ fp_R, 64)` ;
 - I envoie `HMAC-SHA-256(K_tag, fp_I ‖ c_R)[:8]`, qui ne fait que désigner la paire, et sa demande chiffrée sous `K_i2r` ;
 - R répond, chiffré sous `K_r2i`, par le réseau.
 
@@ -137,12 +138,12 @@ Le déchiffrement authentifie chaque côté, sur un défi qu'il a lui-même tir�
 
 **Appareil inconnu** (P2 par BLE) : CPace en mode initiateur-répondant, avec :
 - `PRS` : le PIN ;
-- `CI` : `lv_cat("medXfer-ble-pair-v1")`, **sans les empreintes** ;
+- `CI` : `lv_cat("medXfer-ble-pair-v2", suite, suffixe de I)`, **sans les empreintes**. La suite est celle du message `pin` ; le suffixe est celui que R montre avec la demande. Un relais qui change l'un ou l'autre casse la confirmation (#283). Les AD restent vides : l'API de `pkg/pake` ne les expose pas ;
 - `sid` : `n_I ‖ n_R`, échangés juste avant (brouillon §10.9) ;
 - AD vides ;
 - même confirmation (§3.2), et R confirme le premier.
 
-Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v1 pin", 64)`. Avec `Ta`, I envoie chiffrés son empreinte et sa demande ; R répond, chiffrés, par son empreinte et le réseau.
+Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v2 pin", 64)`. Avec `Ta`, I envoie chiffrés son empreinte et sa demande ; R répond, chiffrés, par son empreinte et le réseau.
 
 **Chiffrement.** AES-256-GCM. Le nonce est le compteur des messages chiffrés sous cette clé, à partir de 0, et ne circule pas ; l'AD est `version ‖ type`. Chaque clé est neuve à chaque échange et ne sert que dans un sens, pour un ou deux messages.
 
@@ -200,6 +201,7 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v1 pin", 64)`. 
 | `TestBLEPIN`, `TestBLEWrongPIN`, `TestBLEDecoy` | Appairage par le PIN, PIN consommé ; 3 mauvais PIN détruisent le PIN ; PIN expiré joué sur un PIN factice, indiscernable |
 | `TestBLEAndTLSShareAttempts` | **Un seul compteur** : 2 mauvais PIN sur TLS et 1 par BLE détruisent le PIN |
 | `TestBLERelayChangesNonce`, `TestBLETampered` | Un relais qui change un nonce casse la confirmation ; un message modifié, coupé, allongé ou d'un autre type est refusé |
+| `TestBLESameChallengeGivesNewTags`, `TestBLESuffixChangedByARelay`, `TestBLETrustedOnce` (#283) | Le même défi envoyé deux fois ne donne aucune étiquette commune ; un relais qui change le suffixe de la demande casse la confirmation ; une seule demande par échange de confiance |
 | `TestBLENothingStableInClear` | Aucune empreinte, aucun nom ni mot de passe de réseau en clair dans les messages |
 | `TestBLEOnePINRequest`, `TestBLEStalePINRequest` | Une seule demande de PIN à la fois ; « Refuser » ; une connexion perdue ne garde pas l'écran |
 | `FuzzBLEReceive` | Messages quelconques, dans n'importe quel ordre : jamais de panique, jamais de demande authentifiée. Environ 1,5 million d'exécutions en 60 s, sans défaut trouvé. |
@@ -226,7 +228,7 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v1 pin", 64)`. 
 
     **Faut-il corriger l'un de ces points avant la publication ?**
 12. **CPace sans TLS, empreintes hors du CI** (§3.7). Le CI ne porte qu'une étiquette, le `sid` est fait des deux nonces, et les empreintes passent ensuite chiffrées sous une clé tirée de l'ISK. **Cela donne-t-il la même garantie que des empreintes dans le CI, contre un homme du milieu et contre un partage de clé avec un tiers ?**
-13. **Clés tirées de l'ISK.** `mac_key = SHA-512("CPaceMac" ‖ sid ‖ ISK)` pour la confirmation, et `HKDF-SHA-256(ISK, "medXfer-ble-v1 pin")` pour le chiffrement. **Cette séparation des clés vous paraît-elle suffisante ?**
+13. **Clés tirées de l'ISK.** `mac_key = SHA-512("CPaceMac" ‖ sid ‖ ISK)` pour la confirmation, et `HKDF-SHA-256(ISK, "medXfer-ble-v2 pin")` pour le chiffrement. **Cette séparation des clés vous paraît-elle suffisante ?**
 14. **Chemin de confiance sans confidentialité persistante.** Les clés sont tirées de `K_AB`, statique, et des deux défis. Qui obtiendrait `K_AB` plus tard lirait le mot de passe d'un réseau enregistré, déjà arrêté et jamais réutilisé. **Faut-il ajouter un échange X25519 (`crypto/ecdh`, bibliothèque standard) ?**
 15. **AES-GCM à nonce compté et implicite**, sous des clés neuves à chaque échange, un sens par clé. **Une objection ?**
 16. **Suivi par BLE.** Un inconnu voit l'UUID tant que l'application cherche ou attend un appareil, et le suffixe tiré à chaque lancement : il peut relier les annonces d'un appareil pendant un lancement, pas au-delà. Les étiquettes sont toujours 16, tronquées à 8 octets, et ne servent qu'à désigner une clé. **Ce niveau vous paraît-il acceptable ?**
