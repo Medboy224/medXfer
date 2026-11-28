@@ -37,10 +37,11 @@ type Comparison struct {
 // Compare returns the differences in speed, retries, the time of each stage, the limiting
 // stage and the Wi-Fi between a and b (DEV-06).
 func Compare(a, b *Report) Comparison {
+	ma, mb := moved(a.Stages), moved(b.Stages)
 	c := Comparison{
 		BottleneckA:  a.PrimaryBottleneck,
 		BottleneckB:  b.PrimaryBottleneck,
-		SameTransfer: a.TotalBytes == b.TotalBytes && a.TotalFiles == b.TotalFiles,
+		SameTransfer: a.TotalBytes == b.TotalBytes && a.TotalFiles == b.TotalFiles && (ma == 0 || mb == 0 || ma == mb),
 		Metrics: []Delta{
 			delta("duration", "s", a.DurationSec, b.DurationSec, false, false),
 			delta("avg_speed", "MB/s", a.AvgSpeedMBps, b.AvgSpeedMBps, true, false),
@@ -53,11 +54,15 @@ func Compare(a, b *Report) Comparison {
 		LimitingA: limiting(a.Bottleneck),
 		LimitingB: limiting(b.Bottleneck),
 	}
-	// Each stage's time divided by how many may run at once: what DEV-04 compares. A stage one
-	// report did not measure (an older one, the other side) makes neither better.
+	if ma > 0 || mb > 0 {
+		c.Metrics = append(c.Metrics, delta("moved", "B", float64(ma), float64(mb), false, true))
+	}
+	// Each stage's time divided by how many may run at once (what DEV-04 compares), per MB moved:
+	// a resume moves less than a full transfer. A stage one report did not measure (an older one,
+	// the other side) makes neither better.
 	for _, name := range stageNames(a.Stages, b.Stages) {
-		both := hasStage(a.Stages, name) && hasStage(b.Stages, name)
-		c.Metrics = append(c.Metrics, delta("stage "+name, "ms", load(a.Stages, name), load(b.Stages, name), false, !both))
+		both := hasStage(a.Stages, name) && hasStage(b.Stages, name) && ma > 0 && mb > 0
+		c.Metrics = append(c.Metrics, delta("stage "+name, "ms/MB", perMB(a.Stages, name, ma), perMB(b.Stages, name, mb), false, !both))
 	}
 	if a.Link != nil || b.Link != nil {
 		c.LinkA, c.LinkB = network(a.Link), network(b.Link)
@@ -109,13 +114,24 @@ func hasStage(m map[string]StageStats, name string) bool {
 	return ok
 }
 
-// load is a stage's time divided by how many may run at once, in ms; 0 when not measured.
-func load(m map[string]StageStats, name string) float64 {
+// moved is what went through the stages of a report: the bytes that crossed the network in its
+// session, without what a resume found on disk.
+func moved(m map[string]StageStats) int64 {
+	var n int64
+	for _, st := range m {
+		n = max(n, st.Bytes)
+	}
+	return n
+}
+
+// perMB is a stage's time divided by how many may run at once, in ms per MB moved; 0 when not
+// measured.
+func perMB(m map[string]StageStats, name string, moved int64) float64 {
 	st, ok := m[name]
-	if !ok {
+	if !ok || moved == 0 {
 		return 0
 	}
-	return math.Round(st.BusyMs/float64(max(st.Parallel, 1))*10) / 10
+	return math.Round(st.BusyMs/float64(max(st.Parallel, 1))/(float64(moved)/(1<<20))*100) / 100
 }
 
 func limiting(b *Bottleneck) string {
@@ -184,6 +200,8 @@ func formatValue(v float64, unit string) string {
 		return FormatBytes(int64(v))
 	case "":
 		return fmt.Sprintf("%.0f", v)
+	case "ms/MB":
+		return fmt.Sprintf("%.2f %s", v, unit)
 	}
 	return fmt.Sprintf("%.1f %s", v, unit)
 }
