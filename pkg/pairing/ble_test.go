@@ -111,7 +111,8 @@ func TestBLEFormat(t *testing.T) {
 	long := bleEncode(bleHello, make([]byte, BLEMaxMessage))
 	for name, bad := range map[string][]byte{
 		"empty":            {},
-		"another version":  append([]byte{2}, msg[1:]...),
+		"version 1":        append([]byte{1}, msg[1:]...), // its tags let a device be followed (#283)
+		"another version":  append([]byte{BLEVersion + 1}, msg[1:]...),
 		"over 512 bytes":   long,
 		"a length too big": {BLEVersion, bleHello, 5, 1, 2},
 		"a length cut":     {BLEVersion, bleHello, 0x80},
@@ -215,6 +216,37 @@ func TestBLEHelloTags(t *testing.T) {
 		if bytes.Equal(replies[0], replies[1]) {
 			t.Fatalf("%d trusted: the same tags for two challenges", trusted)
 		}
+	}
+}
+
+// BLE-04: the tags answer the responder's challenge too. On the initiator's alone, a stranger
+// that sent the same challenge again got the same tags back, and could follow the device (#283).
+func TestBLESameChallengeGivesNewTags(t *testing.T) {
+	b := device(t, "b")
+	for range 3 {
+		var fp identity.Fingerprint
+		key := make([]byte, tagKeySize)
+		_, _ = rand.Read(fp[:])
+		_, _ = rand.Read(key)
+		if err := b.Trust.Add(identity.Peer{Fingerprint: fp, TagKey: key, AddedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _ := bleResponder(t, b, &shownPINs{}, PINConfig{})
+	hello := bleEncode(bleHello, make([]byte, bleRandLen)) // the same challenge, twice
+	seen, common := map[string]bool{}, 0
+	for range 2 {
+		_, f, _ := bleDecode(send(t, r.Conn(), hello).Reply)
+		for i := range bleTagCount {
+			tag := string(f[0][i*bleTagLen : (i+1)*bleTagLen])
+			if seen[tag] {
+				common++
+			}
+			seen[tag] = true
+		}
+	}
+	if common != 0 {
+		t.Fatalf("%d tags in common for the same challenge", common)
 	}
 }
 

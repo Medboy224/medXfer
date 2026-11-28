@@ -32,8 +32,9 @@ import (
 // client; the responder (BLEResponder, one BLEConn per GATT connection) is the device touched.
 
 // BLEVersion is the version of the messages. It also fixes HKDF-SHA-256, HMAC-SHA-256 and
-// AES-256-GCM: another of them is another version.
-const BLEVersion = 1
+// AES-256-GCM: another of them is another version. Version 1 is refused: its tags answered
+// the initiator's challenge alone, which let a stranger follow a device (#283).
+const BLEVersion = 2
 
 // BLEMaxMessage bounds a message: the largest GATT attribute (BLE-03).
 const BLEMaxMessage = 512
@@ -56,10 +57,10 @@ const (
 	bleChallengeAge = 60 * time.Second // c_R is valid this long (BLE-04)
 	bleMaxReceived  = 4096             // read on one connection at most (BLE-11, as LIM-03)
 
-	bleTagInfo     = "medXfer-ble-v1 tag"
-	bleTrustedInfo = "medXfer-ble-v1 trusted"
-	blePINInfo     = "medXfer-ble-v1 pin"
-	blePairService = "medXfer-ble-pair-v1" // the CI of CPace by BLE
+	bleTagInfo     = "medXfer-ble-v2 tag"
+	bleTrustedInfo = "medXfer-ble-v2 trusted"
+	blePINInfo     = "medXfer-ble-v2 pin"
+	blePairService = "medXfer-ble-pair-v2" // begins the CI of CPace by BLE (blePINParams)
 )
 
 // Message types (bible §6.6).
@@ -144,12 +145,16 @@ func bleTagKey(pairKey []byte) ([]byte, error) {
 	return hkdf.Key(sha256.New, pairKey, nil, bleTagInfo, bleKeyLen)
 }
 
-// bleTag tells a device of mutual trust "it is me" for challenge c: it only designates the
-// pair's key; decrypting is what authenticates.
-func bleTag(tagKey []byte, fp identity.Fingerprint, c []byte) []byte {
+// bleTag tells a device of mutual trust "it is me" for the challenges: it only designates the
+// pair's key; decrypting is what authenticates. The responder's tags take both challenges, so
+// that the same c_I sent again does not give the same tags back (BLE-04); the challenges are
+// 16 bytes each, so their concatenation is unambiguous.
+func bleTag(tagKey []byte, fp identity.Fingerprint, challenges ...[]byte) []byte {
 	m := hmac.New(sha256.New, tagKey)
 	m.Write(fp[:])
-	m.Write(c)
+	for _, c := range challenges {
+		m.Write(c)
+	}
 	return m.Sum(nil)[:bleTagLen]
 }
 
@@ -213,7 +218,7 @@ func bleTrustedBoxes(pairKey, cI, cR []byte, fpI, fpR identity.Fingerprint) (*bl
 	return bleBoxes(key)
 }
 
-// blePINBoxes: HKDF-SHA-256(ISK, "medXfer-ble-v1 pin"), the path of the PIN.
+// blePINBoxes: HKDF-SHA-256(ISK, "medXfer-ble-v2 pin"), the path of the PIN.
 func blePINBoxes(s *pake.Session) (*bleBox, *bleBox, error) {
 	key, err := s.Key(blePINInfo, 2*bleKeyLen)
 	if err != nil {
@@ -576,7 +581,7 @@ func (c *BLEConn) hello(f [][]byte) (BLEStep, error) {
 		if err != nil {
 			return c.refuse()
 		}
-		tags = append(tags, bleTag(key, cfg.Self, f[0]))
+		tags = append(tags, bleTag(key, cfg.Self, f[0], cR))
 	}
 	for len(tags) < bleTagCount { // the free places random: their number says nothing
 		t, err := bleRandom(cfg.Rand, bleTagLen)
@@ -853,7 +858,7 @@ func (c *BLEClient) Recognize(msg []byte) (BLEPeer, error) {
 		if err != nil {
 			continue
 		}
-		want := bleTag(key, p.Fingerprint, c.cI)
+		want := bleTag(key, p.Fingerprint, c.cI, c.cR)
 		found := 0
 		for i := 0; i < bleTagCount; i++ {
 			found |= subtle.ConstantTimeCompare(want, f[0][i*bleTagLen:(i+1)*bleTagLen])
