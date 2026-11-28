@@ -230,8 +230,11 @@ func blePINBoxes(s *pake.Session) (*bleBox, *bleBox, error) {
 // blePINParams are CPace's inputs by BLE: no TLS, so no ekm; the sid is made of the nonces of
 // both sides (draft §10.9), and the CI holds no fingerprint, which would go in clear. The
 // fingerprints travel encrypted after the confirmation (bible §6.6).
-func blePINParams(code, nI, nR []byte, role pake.Role) pake.Params {
-	return pake.Params{Password: code, CI: pake.LVCat([]byte(blePairService)), SID: slices.Concat(nI, nR), Role: role}
+// blePINParams are CPace's inputs by BLE. The CI takes the suite and the initiator's suffix,
+// which the responder shows with the request: a relay that changes either breaks the
+// confirmation. Neither is stable, unlike a fingerprint (bible §6.6).
+func blePINParams(code, nI, nR []byte, suite string, suffixI []byte, role pake.Role) pake.Params {
+	return pake.Params{Password: code, CI: pake.LVCat([]byte(blePairService), []byte(suite), suffixI), SID: slices.Concat(nI, nR), Role: role}
 }
 
 func bleRandom(r io.Reader, n int) ([]byte, error) {
@@ -491,6 +494,7 @@ type BLEConn struct {
 	helloAt time.Time
 
 	nI, nR  []byte
+	suffixI []byte // the initiator's suffix, shown with its request
 	pin     *PIN
 	shownAt time.Time
 	refused atomic.Bool // set by RefusePIN, under the responder's lock
@@ -663,7 +667,7 @@ func (c *BLEConn) pinWanted(f [][]byte) (BLEStep, error) {
 	if err != nil {
 		return c.refuse()
 	}
-	c.nI, c.nR, c.pin, c.shownAt, c.stage = slices.Clone(f[0]), nR, p, cfg.Now(), blePINShown
+	c.nI, c.nR, c.suffixI, c.pin, c.shownAt, c.stage = slices.Clone(f[0]), nR, slices.Clone(f[1]), p, cfg.Now(), blePINShown
 	return BLEStep{Reply: bleEncode(blePINReady, nR)}, nil
 }
 
@@ -685,7 +689,7 @@ func (c *BLEConn) pinTyped(f [][]byte) (BLEStep, error) {
 			return c.refuse()
 		}
 	}
-	ex, err := pake.New(string(f[0]), blePINParams(code, c.nI, c.nR, pake.Responder))
+	ex, err := pake.New(string(f[0]), blePINParams(code, c.nI, c.nR, string(f[0]), c.suffixI, pake.Responder))
 	if err != nil {
 		return c.refuse()
 	}
@@ -699,7 +703,12 @@ func (c *BLEConn) pinTyped(f [][]byte) (BLEStep, error) {
 
 // pinConfirm: the client confirmed the key, and sends its fingerprint and request under it.
 func (c *BLEConn) pinConfirm(f [][]byte) (BLEStep, error) {
-	if !sized(f, -1, -1) || c.refused.Load() || c.attempt == nil || !c.session.Verify(f[0]) {
+	if !sized(f, -1, -1) {
+		return c.refuse()
+	}
+	// Checked on a decoy too: the time taken does not tell whether the attempt counted (PAIR-07).
+	confirmed := c.session.Verify(f[0])
+	if c.refused.Load() || c.attempt == nil || !confirmed {
 		return c.refuse()
 	}
 	i2r, r2i, err := blePINBoxes(c.session)
@@ -877,6 +886,9 @@ func (c *BLEClient) Trusted(req BLERequest) ([]byte, error) {
 	if c.partner == nil || c.cR == nil {
 		return nil, errors.New("pairing: no device of mutual trust recognized")
 	}
+	if c.i2r != nil { // a second request would seal under the same key with nonce 0 again
+		return nil, errors.New("pairing: the request was already made")
+	}
 	key, err := bleTagKey(c.partner.TagKey)
 	if err != nil {
 		return nil, err
@@ -922,7 +934,11 @@ func (c *BLEClient) PIN(pin string) ([]byte, error) {
 	if c.nR == nil {
 		return nil, errors.New("pairing: no PIN asked for")
 	}
-	ex, err := pake.New(PINSuite, blePINParams(code, c.nI, c.nR, pake.Initiator))
+	suffix, err := encodeSuffix(c.cfg.Suffix)
+	if err != nil {
+		return nil, err
+	}
+	ex, err := pake.New(PINSuite, blePINParams(code, c.nI, c.nR, PINSuite, suffix, pake.Initiator))
 	if err != nil {
 		return nil, err
 	}

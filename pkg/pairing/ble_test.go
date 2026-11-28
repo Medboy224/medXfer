@@ -464,6 +464,42 @@ func TestBLERelayChangesNonce(t *testing.T) {
 	}
 }
 
+// BLE-06, BLE-07: the responder shows the initiator's suffix with the request. A relay that
+// changes it breaks the confirmation, as for a nonce: the user cannot be shown another name
+// (#283).
+func TestBLESuffixChangedByARelay(t *testing.T) {
+	a, b := device(t, "a"), device(t, "b")
+	shown := &shownPINs{}
+	r, _ := bleResponder(t, b, shown, PINConfig{})
+	c := bleClient(t, a)
+	conn := r.Conn()
+	wanted, _ := c.PINWanted()
+	wanted[len(wanted)-1] ^= 1 // the suffix, the last field
+	if err := c.PINReady(send(t, conn, wanted).Reply); err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := c.PIN(shown.last())
+	if _, err := c.PINReply(send(t, conn, pin).Reply, bleAll); !errors.Is(err, ErrRefused) {
+		t.Fatal("confirmed through a relay that changed the suffix")
+	}
+}
+
+// BLE-08: a second request in one exchange would seal under the same key, with nonce 0 again
+// (#283).
+func TestBLETrustedOnce(t *testing.T) {
+	a, b := device(t, "a"), device(t, "b")
+	trustThrough(t, a, b)
+	r, _ := bleResponder(t, b, &shownPINs{}, PINConfig{})
+	c := bleClient(t, a)
+	recognize(t, c, r.Conn())
+	if _, err := c.Trusted(bleAll); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Trusted(bleAll); err == nil {
+		t.Fatal("a second request sealed under the same key and nonce")
+	}
+}
+
 // BLE-07: one request of a PIN at a time; "Refuser" refuses it.
 func TestBLEOnePINRequest(t *testing.T) {
 	a, b := device(t, "a"), device(t, "b")
