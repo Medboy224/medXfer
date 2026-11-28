@@ -216,10 +216,13 @@ class PeerUnreachable extends ConnectionNotice {
 }
 
 class Disconnected extends ConnectionNotice {
-  const Disconnected({required this.byPeer});
+  const Disconnected({required this.byPeer, this.timedOut = false});
 
-  /// The other device left, or the link was lost; false: this user asked.
+  /// True when the other device ended the session; false when this user asked or the link timed out.
   final bool byPeer;
+
+  /// True when the session ended after the grace period elapsed without response (#364).
+  final bool timedOut;
 }
 
 class TrustEstablished extends ConnectionNotice {
@@ -1160,9 +1163,14 @@ class Connection extends ChangeNotifier {
         _reconnecting = true;
         _keepJoined();
       case 'disconnected':
-        _lastEndTimedOut = m['reason'] == 'connection timed out';
+        final reason = m['reason'] as String?;
+        final timedOut = reason == 'connection timed out';
+        _lastEndTimedOut = timedOut;
         if (_session != null) {
-          _notices.add(Disconnected(byPeer: (m['reason'] as String?) != 'user requested disconnect'));
+          _notices.add(Disconnected(
+            byPeer: !timedOut && reason != 'user requested disconnect',
+            timedOut: timedOut,
+          ));
         }
         _session = null;
         _reconnecting = false;
@@ -1172,7 +1180,7 @@ class Connection extends ChangeNotifier {
         // stopped at once, and the phone that joined it again 8 s later found none (real test of
         // 2 November 2026).
         if (_myHotspot != null && !_showing && !hotspotInUse()) {
-          if (m['reason'] == 'connection timed out') {
+          if (timedOut) {
             _hotspotGiveUp?.cancel();
             _hotspotGiveUp = Timer(rejoinFor, () {
               if (_session == null && !_showing && !hotspotInUse()) unawaited(stopHotspot());
@@ -1182,7 +1190,7 @@ class Connection extends ChangeNotifier {
           }
         }
         if (_joined != null) {
-          if (m['reason'] == 'connection timed out') {
+          if (timedOut) {
             // Lost, not left (J6c): the network is joined again (WifiJoin) and the session
             // dialed again (redial), slower in the background, where Android scans less. Leaving
             // now gave up both; it waits rejoinFor.

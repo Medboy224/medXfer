@@ -52,6 +52,7 @@
   "noticePaired": "Connecté à {device}",
   "noticePairFailed": "La connexion a échoué. Vérifiez le PIN ou le QR, puis réessayez.",
   "noticeDisconnectedPeer": "L'autre appareil s'est déconnecté.",
+  "noticeConnectionLost": "Connexion perdue.",
   "noticeDisconnected": "Déconnecté.",
   "noticeTrustEstablished": "{device} est maintenant un appareil de confiance.",
   "noticeTrustDeclined": "L'autre appareil a refusé.",
