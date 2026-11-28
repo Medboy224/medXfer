@@ -49,6 +49,36 @@ jobs:
       - shell: bash
         run: bash scripts/check-prod-binary.sh
 
+  # Lot Revue R-6 (decision R7 of docs/medxfer-plan-revue.md): warnings on the pull request, not
+  # errors, until the code is clean for the tool. The job summary gives the coverage.
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the size of a pull request is counted from its base
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: staticcheck
+        shell: bash
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          sc="$(go env GOPATH)/bin/staticcheck"
+          { "$sc" ./... || true; "$sc" -tags diag ./... || true; } | sort -u | bash scripts/gh-warnings.sh staticcheck
+      - name: Exigences de la bible marquées ✅ sans test
+        shell: bash
+        run: go run ./scripts/bibletrace | bash scripts/gh-warnings.sh bible
+      - name: Taille de la PR, hors tests et golden
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.base_ref }}
+        run: bash scripts/pr-size.sh "origin/$BASE"
+      - name: Couverture des tests
+        shell: bash
+        run: bash scripts/coverage.sh >> "$GITHUB_STEP_SUMMARY"
+
   # The Flutter app (J6b, WP-B.1): analysis, tests on the fake core (DEV-17) and on the real
   # core through dart:ffi, then the Linux build with the core in its bundle.
   app:
