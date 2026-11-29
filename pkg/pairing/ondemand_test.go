@@ -108,9 +108,11 @@ func TestPINOnDemandKeepsItsPINAndAttempts(t *testing.T) {
 	if _, err := JoinPINOnDemand(context.Background(), addr, typed, initiator); !errors.Is(err, ErrRefused) {
 		t.Fatalf("wrong PIN again: %v, want ErrRefused", err)
 	}
-	// Two attempts were allowed: the PIN is destroyed, and the next one is shown.
-	if s := next(t, screen); s.code == first || s.code == "" {
-		t.Fatalf("after its attempts, the PIN shown is %q (was %q)", s.code, first)
+	// Two attempts were allowed on the one PIN: it is destroyed, and the next one is shown. Had
+	// the second demand drawn a PIN, each would have had one attempt and nothing would show here.
+	// The new draw may repeat the code (#382): what counts is that it is shown.
+	if s := next(t, screen); s.code == "" {
+		t.Fatalf("after its attempts no new PIN is shown (was %q)", first)
 	}
 }
 

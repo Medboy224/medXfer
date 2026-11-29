@@ -39,6 +39,13 @@ func (s *shownPINs) show(code string, _ time.Time) {
 	}
 }
 
+// count is how many PINs were shown.
+func (s *shownPINs) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.codes)
+}
+
 func (s *shownPINs) last() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,28 +367,30 @@ func TestBLEPIN(t *testing.T) {
 func TestBLEWrongPIN(t *testing.T) {
 	a, b := device(t, "a"), device(t, "b")
 	shown := &shownPINs{}
-	r, _ := bleResponder(t, b, shown, PINConfig{})
-	var first string
+	r, pins := bleResponder(t, b, shown, PINConfig{})
+	if _, err := pins.Get(); err != nil { // the PIN on screen first, so that the guess is surely wrong
+		t.Fatal(err)
+	}
+	first := shown.last()
 	for i := 0; i < PINAttempts; i++ {
 		conn := r.Conn()
-		_, err := pinRun(t, bleClient(t, a), conn, "000000")
+		_, err := pinRun(t, bleClient(t, a), conn, wrong(first))
 		conn.Close() // the platform saw the connection go: the attempt answered counts
 		if !errors.Is(err, ErrRefused) {
 			t.Fatal(err)
 		}
-		if i == 0 {
-			first = shown.last()
-		}
 	}
-	if shown.last() == first || shown.last() == "" {
+	if shown.count() != 2 || shown.last() == "" { // a new draw shown, whatever its code (#382)
 		t.Fatal("the PIN was not destroyed after three wrong attempts")
 	}
-	// The PIN destroyed no longer pairs; the new one does.
-	old := r.Conn()
-	if _, err := pinRun(t, bleClient(t, a), old, first); !errors.Is(err, ErrRefused) {
-		t.Fatal("the destroyed PIN still pairs")
+	// The PIN destroyed no longer pairs, unless the new draw repeats its code; the new one does.
+	if shown.last() != first {
+		old := r.Conn()
+		if _, err := pinRun(t, bleClient(t, a), old, first); !errors.Is(err, ErrRefused) {
+			t.Fatal("the destroyed PIN still pairs")
+		}
+		old.Close()
 	}
-	old.Close()
 	if ar, err := pinRun(t, bleClient(t, a), r.Conn(), shown.last()); err != nil || ar == nil {
 		t.Fatalf("the new PIN does not pair: %v", err)
 	}
@@ -549,9 +558,9 @@ func TestBLEAndTLSShareAttempts(t *testing.T) {
 		t.Fatalf("by BLE: %v", err)
 	}
 	conn.Close()
-	fresh := next(t, screen)
-	if fresh.code == "" || fresh.code == code {
-		t.Fatalf("after %d failures over both paths the screen shows %q", PINAttempts, fresh.code)
+	fresh := next(t, screen) // a new draw shown, whatever its code (#382)
+	if fresh.code == "" {
+		t.Fatalf("after %d failures over both paths the screen shows no PIN", PINAttempts)
 	}
 	if _, err := JoinPIN(context.Background(), ln.Addr().String(), fresh.code, device(t, "phone")); err != nil {
 		t.Fatalf("the new PIN: %v", err)
