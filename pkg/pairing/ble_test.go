@@ -111,7 +111,8 @@ func TestBLEFormat(t *testing.T) {
 	long := bleEncode(bleHello, make([]byte, BLEMaxMessage))
 	for name, bad := range map[string][]byte{
 		"empty":            {},
-		"another version":  append([]byte{2}, msg[1:]...),
+		"version 1":        append([]byte{1}, msg[1:]...), // its tags let a device be followed (#283)
+		"another version":  append([]byte{BLEVersion + 1}, msg[1:]...),
 		"over 512 bytes":   long,
 		"a length too big": {BLEVersion, bleHello, 5, 1, 2},
 		"a length cut":     {BLEVersion, bleHello, 0x80},
@@ -215,6 +216,37 @@ func TestBLEHelloTags(t *testing.T) {
 		if bytes.Equal(replies[0], replies[1]) {
 			t.Fatalf("%d trusted: the same tags for two challenges", trusted)
 		}
+	}
+}
+
+// BLE-04: the tags answer the responder's challenge too. On the initiator's alone, a stranger
+// that sent the same challenge again got the same tags back, and could follow the device (#283).
+func TestBLESameChallengeGivesNewTags(t *testing.T) {
+	b := device(t, "b")
+	for range 3 {
+		var fp identity.Fingerprint
+		key := make([]byte, tagKeySize)
+		_, _ = rand.Read(fp[:])
+		_, _ = rand.Read(key)
+		if err := b.Trust.Add(identity.Peer{Fingerprint: fp, TagKey: key, AddedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _ := bleResponder(t, b, &shownPINs{}, PINConfig{})
+	hello := bleEncode(bleHello, make([]byte, bleRandLen)) // the same challenge, twice
+	seen, common := map[string]bool{}, 0
+	for range 2 {
+		_, f, _ := bleDecode(send(t, r.Conn(), hello).Reply)
+		for i := range bleTagCount {
+			tag := string(f[0][i*bleTagLen : (i+1)*bleTagLen])
+			if seen[tag] {
+				common++
+			}
+			seen[tag] = true
+		}
+	}
+	if common != 0 {
+		t.Fatalf("%d tags in common for the same challenge", common)
 	}
 }
 
@@ -429,6 +461,42 @@ func TestBLERelayChangesNonce(t *testing.T) {
 	pin, _ := c.PIN(shown.last())
 	if _, err := c.PINReply(send(t, conn, pin).Reply, bleAll); !errors.Is(err, ErrRefused) {
 		t.Fatal("confirmed through a relay that changed a nonce")
+	}
+}
+
+// BLE-06, BLE-07: the responder shows the initiator's suffix with the request. A relay that
+// changes it breaks the confirmation, as for a nonce: the user cannot be shown another name
+// (#283).
+func TestBLESuffixChangedByARelay(t *testing.T) {
+	a, b := device(t, "a"), device(t, "b")
+	shown := &shownPINs{}
+	r, _ := bleResponder(t, b, shown, PINConfig{})
+	c := bleClient(t, a)
+	conn := r.Conn()
+	wanted, _ := c.PINWanted()
+	wanted[len(wanted)-1] ^= 1 // the suffix, the last field
+	if err := c.PINReady(send(t, conn, wanted).Reply); err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := c.PIN(shown.last())
+	if _, err := c.PINReply(send(t, conn, pin).Reply, bleAll); !errors.Is(err, ErrRefused) {
+		t.Fatal("confirmed through a relay that changed the suffix")
+	}
+}
+
+// BLE-08: a second request in one exchange would seal under the same key, with nonce 0 again
+// (#283).
+func TestBLETrustedOnce(t *testing.T) {
+	a, b := device(t, "a"), device(t, "b")
+	trustThrough(t, a, b)
+	r, _ := bleResponder(t, b, &shownPINs{}, PINConfig{})
+	c := bleClient(t, a)
+	recognize(t, c, r.Conn())
+	if _, err := c.Trusted(bleAll); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Trusted(bleAll); err == nil {
+		t.Fatal("a second request sealed under the same key and nonce")
 	}
 }
 
