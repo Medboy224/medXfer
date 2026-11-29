@@ -257,14 +257,18 @@ func serveOne(ctx context.Context, raw net.Conn, inv *Invitation, o Options, gat
 	case TypePIN:
 		c, err := respondPIN(ch, conn, msg, o.PIN, o.Identity.Fingerprint)
 		if err != nil {
-			_, _ = reject()
+			if !errors.Is(err, ErrRejected) {
+				_, _ = reject()
+			}
 			return Result{}, err
 		}
 		r.Name, theyOffer = c.DeviceName, c.TrustOffer
 	case TypePINWanted: // a device picked this one in a list: the PIN on screen answers it
 		c, err := answerPINWanted(ch, conn, func() (*PIN, error) { return o.PIN, nil }, o.Identity.Fingerprint)
 		if err != nil {
-			_, _ = reject()
+			if !errors.Is(err, ErrRejected) {
+				_, _ = reject()
+			}
 			return Result{}, err
 		}
 		r.Name, theyOffer = c.DeviceName, c.TrustOffer
@@ -302,7 +306,8 @@ func serveOne(ctx context.Context, raw net.Conn, inv *Invitation, o Options, gat
 // RespondPIN is the responder's side of the PIN path (bible §6.2), on a connection whose first
 // message, msg, is pair_pin; self is this device's key. It returns the initiator's name, which
 // comes once the initiator has confirmed the key. The caller then moves the connection to AUTH
-// and sends pair_accept, or pair_reject on an error. The attempt counts from the reply on
+// and sends pair_accept, or pair_reject on an error other than ErrRejected, whose refusal is
+// already sent. The attempt counts from the reply on
 // (PIN.begin). With no attempt left, it answers on a decoy PIN: the initiator sees the same
 // exchange and the same refusal (PAIR-07).
 func RespondPIN(ch *session.Channel, conn *securechan.Conn, msg session.Message, pin *PIN, self identity.Fingerprint) (string, error) {
@@ -320,7 +325,14 @@ func respondPIN(ch *session.Channel, conn *securechan.Conn, msg session.Message,
 	paired := false
 	if counted {
 		defer func() { pin.end(paired) }()
-	} else {
+	}
+	// The refusal goes out before the attempt ends: ending it may destroy the PIN, draw another
+	// and show it, which a decoy does not do, and the time of the refusal would tell (PAIR-07).
+	refuse := func() (session.Message, error) {
+		_ = ch.Send(session.Message{Type: TypeReject, FileName: ErrRefused.Error()})
+		return session.Message{}, ErrRejected
+	}
+	if !counted {
 		var err error
 		if code, err = drawPIN(pin.cfg.Rand, pin.cfg.Digits); err != nil {
 			return session.Message{}, err
@@ -337,7 +349,7 @@ func respondPIN(ch *session.Channel, conn *securechan.Conn, msg session.Message,
 	}
 	s, err := ex.Finish(msg.Share)
 	if err != nil {
-		return session.Message{}, ErrRefused
+		return refuse()
 	}
 	if err := ch.Send(session.Message{Type: TypePINReply, Share: ex.Share(), Confirm: s.Tag()}); err != nil {
 		return session.Message{}, err
@@ -348,7 +360,7 @@ func respondPIN(ch *session.Channel, conn *securechan.Conn, msg session.Message,
 		return session.Message{}, err
 	}
 	if m.Type != TypePINConfirm || !s.Verify(m.Confirm) || !counted {
-		return session.Message{}, ErrRefused
+		return refuse()
 	}
 	paired = true
 	return m, nil

@@ -482,7 +482,9 @@ func handleNode() error {
 					return
 				}
 				if err != nil {
-					_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
+					if !errors.Is(err, pairing.ErrRejected) { // else already sent, before the attempt ended
+						_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
+					}
 					ch.Close()
 					fmt.Printf("\n[-] PIN pairing attempt from %s refused.\n", peerIP)
 					printPrompt()

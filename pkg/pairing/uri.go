@@ -33,6 +33,9 @@ var (
 	ErrNotPairingURI = errors.New("pairing: not a medxfer://v1/pair URI")
 	ErrExpired       = errors.New("pairing: the QR code has expired")
 	ErrRefused       = errors.New("pairing: pairing failed") // deliberately says nothing more (PAIR-07)
+	// ErrRejected is ErrRefused once the neutral pair_reject is already sent: the caller does
+	// not send it again.
+	ErrRejected = fmt.Errorf("%w (refusal sent)", ErrRefused)
 )
 
 // URI is the content of the QR code:

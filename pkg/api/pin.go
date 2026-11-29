@@ -186,8 +186,11 @@ func (s *DaemonServer) pairWithPIN(target, pin string, offer bool, reqID string)
 // the same neutral pair_reject (PAIR-07) and a pair_failed event.
 func (s *DaemonServer) acceptPIN(conn *securechan.Conn, ch *session.Channel, msg session.Message, devName string) (string, bool, bool) {
 	ip, fp := ch.RemoteIP(), conn.PeerFingerprint()
-	refuse := func() (string, bool, bool) {
-		_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()})
+	reject := func() { _ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) }
+	refuse := func(sent bool) (string, bool, bool) {
+		if !sent { // pairing.ErrRejected: the refusal went out before the attempt ended
+			reject()
+		}
 		s.Broadcast(NewEvent("pair_failed", map[string]string{}))
 		return "", false, false
 	}
@@ -228,7 +231,7 @@ func (s *DaemonServer) acceptPIN(conn *securechan.Conn, ch *session.Channel, msg
 		return "", false, false // to be typed on another connection: nothing failed
 	}
 	if err != nil {
-		return refuse()
+		return refuse(errors.Is(err, pairing.ErrRejected))
 	}
 	if shown == nil {
 		demand.Close() // a PIN serves one pairing (PAIR-02)
