@@ -30,6 +30,11 @@ type Offer struct {
 	// Count is the number of items when the offer comes in pages (decision D2): the head
 	// carries the first items, offer_items messages the others. 0: all items are here.
 	Count int `json:"count,omitempty"`
+
+	// While the offer arrives in pages: the items checked so far, and their part of the
+	// manifest, so that a page is refused as it arrives (LIM-05, LIM-06).
+	checked  int
+	manifest int64
 }
 
 // Limits of an offer (LIM-05) and of the chunk size (XFER-02, plan J4a D4). All are
@@ -43,7 +48,8 @@ const (
 	// the PC and the phone, 4 × 2 MiB gives the throughput of 4 × 4 MiB, on 2.4 and 5 GHz and
 	// both ways, with half the memory.
 	DefaultChunkSize = 2 << 20
-	maxPathBytes     = 1024 // LIM-06
+	maxPathBytes     = 1024    // LIM-06
+	MaxItemChunks    = 1 << 24 // chunks of one item: 4 TiB at MinChunkSize, 128 TiB at MaxChunkSize
 )
 
 var ErrBadOffer = errors.New("protocol: invalid offer")
@@ -52,21 +58,41 @@ var ErrBadOffer = errors.New("protocol: invalid offer")
 // arrival. An offer of no kind is a transfer of files.
 const KindBench = "bench"
 
-// Chunks is the number of chunks of an item of size bytes.
+// Chunks is the number of chunks of an item of size bytes; past MaxItemChunks it says
+// MaxItemChunks + 1, never a number cut to 32 bits (an item of 2^50 bytes was 0 chunks).
 func Chunks(size int64, chunkSize uint32) uint32 {
 	if size <= 0 {
 		return 0
 	}
-	return uint32((size + int64(chunkSize) - 1) / int64(chunkSize))
+	n := (size-1)/int64(chunkSize) + 1 // no overflow, unlike size + chunkSize - 1
+	if n > MaxItemChunks {
+		return MaxItemChunks + 1
+	}
+	return uint32(n)
+}
+
+// checkItem checks what one item may hold (LIM-05, LIM-06). Its chunks are counted once the
+// chunk size is known to be valid, which Validate checks first.
+func (o *Offer) checkItem(i int, it OfferItem) error {
+	switch {
+	case it.Size < 0:
+		return bad("item %d has a negative size", i)
+	case it.Path == "" || len(it.Path) > maxPathBytes:
+		return bad("item %d has an empty or too long path", i)
+	case o.ChunkSize >= MinChunkSize && Chunks(it.Size, o.ChunkSize) > MaxItemChunks:
+		return bad("item %d has too many chunks", i)
+	}
+	return nil
+}
+
+func bad(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrBadOffer, fmt.Sprintf(format, a...))
 }
 
 // Validate checks what a receiver must check before accepting an offer: its size limits
 // (LIM-05, LIM-06), item numbering (0 to n-1, in order), sizes and totals, chunk size, and
 // that no two items aim at the same file and no file is the folder of another (#75).
 func (o *Offer) Validate() error {
-	bad := func(format string, a ...any) error {
-		return fmt.Errorf("%w: %s", ErrBadOffer, fmt.Sprintf(format, a...))
-	}
 	if len(o.Items) > MaxOfferItems {
 		return bad("%d items, at most %d", len(o.Items), MaxOfferItems)
 	}
@@ -83,14 +109,8 @@ func (o *Offer) Validate() error {
 		if it.Item != i {
 			return bad("item %d is numbered %d", i, it.Item)
 		}
-		if it.Size < 0 {
-			return bad("item %d has a negative size", i)
-		}
-		if it.Path == "" || len(it.Path) > maxPathBytes {
-			return bad("item %d has an empty or too long path", i)
-		}
-		if Chunks(it.Size, o.ChunkSize) > 1<<24 {
-			return bad("item %d has too many chunks", i)
+		if err := o.checkItem(i, it); err != nil {
+			return err
 		}
 		// The receiver reads both separators alike, and Windows, macOS and Android's shared
 		// storage do not tell "A.txt" from "a.txt": such paths would land on one file (STO-14).
@@ -309,10 +329,27 @@ func (o Offer) Split(maxBytes int) (Offer, [][]OfferItem) {
 }
 
 // CheckHead checks the first frame of an offer: the count it announces must be within
-// MaxOfferItems and not below the items already there (audit 6, #156). 0: not paged.
+// MaxOfferItems and not below the items already there (audit 6, #156), and the items it
+// carries are checked as AddPage checks a page. 0: not paged.
 func (o *Offer) CheckHead() error {
 	if o.Count < 0 || o.Count > MaxOfferItems || (o.Count > 0 && len(o.Items) > o.Count) {
 		return fmt.Errorf("%w: %d items announced, %d in the first frame", ErrBadOffer, o.Count, len(o.Items))
+	}
+	return o.arrived()
+}
+
+// arrived checks the items received since its last call, and the manifest so far: an offer
+// in 100,000 pages of 1 MiB is refused on the page that goes too far, not after the last one,
+// once held in memory (C-3, #368). Validate checks the rest once the offer is complete.
+func (o *Offer) arrived() error {
+	for ; o.checked < len(o.Items); o.checked++ {
+		it := o.Items[o.checked]
+		if err := o.checkItem(o.checked, it); err != nil {
+			return err
+		}
+		if o.manifest += int64(len(it.Path) + 64); o.manifest > MaxManifestBytes { // as Validate counts it
+			return bad("manifest past %d bytes at item %d", MaxManifestBytes, o.checked)
+		}
 	}
 	return nil
 }
@@ -320,8 +357,9 @@ func (o *Offer) CheckHead() error {
 // Complete reports whether every item of a paged offer has arrived.
 func (o *Offer) Complete() bool { return o.Count == 0 || len(o.Items) >= o.Count }
 
-// AddPage appends a page of items received after the head: the numbering must go on, and the
-// offer may not grow past Count or MaxOfferItems (LIM-05). An empty page is refused (audit 6).
+// AddPage appends a page of items received after the head: the numbering must go on, the
+// offer may not grow past Count or MaxOfferItems, and each item and the manifest so far are
+// checked (LIM-05, LIM-06). An empty page is refused (audit 6).
 func (o *Offer) AddPage(items []OfferItem) error {
 	if len(items) == 0 {
 		return fmt.Errorf("%w: a page without items", ErrBadOffer)
@@ -335,5 +373,5 @@ func (o *Offer) AddPage(items []OfferItem) error {
 		}
 		o.Items = append(o.Items, it)
 	}
-	return nil
+	return o.arrived()
 }
