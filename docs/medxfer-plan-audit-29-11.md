@@ -103,25 +103,25 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 
 ## 3. Les lots
 
-Une issue par lot. Chaque lot commence par les tests qui échouent, puis vérifie ses 🔎, et les dit « non reproduit » s'il le faut. Chaque PR reste sous 600 lignes, hors tests.
+Une issue par lot, de #368 à #381. Chaque lot commence par les tests qui échouent, puis vérifie ses 🔎, et les dit « non reproduit » s'il le faut. Chaque PR reste sous 600 lignes, hors tests.
 
 | Vague | Lot | Agent | Constats | Revue de sécurité |
 |---|---|---|---|---|
-| **1, avant G4-2** | **O — Offres et entiers** | Claude | C-2, C-3, H-1, H-2 | conseillée (protocole réseau) |
+| **1, avant G4-2** | **O — Offres et entiers** (#368) | Claude | C-2, C-3, H-1, H-2 | conseillée (protocole réseau) |
 | 1 | G4-2, G4-3 | Claude | §4 | obligatoire |
-| 1 | **S — Stockage** | Claude | H-3 (A4), H-6, M-10, M-12, M-13 | obligatoire (`pkg/store`, `safepath`) |
-| 1 | **T — Moteur de transfert** | Claude | H-4, H-5, M-8, M-9, M-11 | — |
-| 1 | **W — Web Share** | Claude | H-8, H-9, H-10, H-11, CR-07, CR-15 | obligatoire |
-| 1 | **A — API et sessions** | Claude | H-7, M-15 | — |
-| 1 | **P — Pare-feu Windows** | Gemini | C-1 | — |
-| 1 | **F1 — Application : frontière et lecteurs** | Gemini | H-13, H-14, H-15, M-23, D-1 | — |
-| 1 | **N1 — Android : manifeste et service** | Gemini | H-16, H-17, M-17 | — |
-| 2 | **D — Découverte et ligne de commande** | Claude | H-12, M-5, M-7, M-14 | — |
-| 2 | **X — Secrets** | Claude (Go), Gemini (journaux Flutter) | CR-13, M-6 | — |
-| 2 | **C — CI et scripts** | Claude | H-21, M-26 | — |
-| 2 | **V — Windows C++** | Gemini | H-20, M-16 | — |
-| 2 | **N2 — Android : stabilité** | Gemini | H-18, H-19, M-16, M-18 à M-20 | — |
-| 3 | **F2 — Application : connexion** | Gemini | M-21, M-22, M-24, M-25 | — |
+| 1 | **S — Stockage** (#369) | Claude | H-3 (A4), H-6, M-10, M-12, M-13 | obligatoire (`pkg/store`, `safepath`) |
+| 1 | **T — Moteur de transfert** (#370) | Claude | H-4, H-5, M-8, M-9, M-11 | — |
+| 1 | **W — Web Share** (#371) | Claude | H-8, H-9, H-10, H-11, CR-07, CR-15 | obligatoire |
+| 1 | **A — API et sessions** (#372) | Claude | H-7, M-15 | — |
+| 1 | **P — Pare-feu Windows** (#376) | Gemini | C-1 | — |
+| 1 | **F1 — Application : frontière et lecteurs** (#377) | Gemini | H-13, H-14, H-15, M-23, D-1 | — |
+| 1 | **N1 — Android : manifeste et service** (#378) | Gemini | H-16, H-17, M-17 | — |
+| 2 | **D — Découverte et ligne de commande** (#373) | Claude | H-12, M-5, M-7, M-14 | — |
+| 2 | **X — Secrets** (#374) | Claude (Go), Gemini (journaux Flutter) | CR-13, M-6 | — |
+| 2 | **C — CI et scripts** (#375) | Claude | H-21, M-26 | — |
+| 2 | **V — Windows C++** (#379) | Gemini | H-20, M-16 | — |
+| 2 | **N2 — Android : stabilité** (#380) | Gemini | H-18, H-19, M-16, M-18 à M-20 | — |
+| 3 | **F2 — Application : connexion** (#381) | Gemini | M-21, M-22, M-24, M-25 | — |
 
 **Les fichiers de deux lots ouverts en même temps restent disjoints.** Les lots O et T touchent tous deux `pkg/transfer` : T attend la fusion de O.
 
