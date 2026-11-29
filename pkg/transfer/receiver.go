@@ -497,13 +497,22 @@ type item struct {
 }
 
 func newRun(r *Receiver, offer protocol.Offer) *run {
+	ru := newPlan(r, offer)
+	for _, st := range ru.items {
+		st.hashes, st.fresh = make([][32]byte, st.total), make([]bool, st.total)
+	}
+	return ru
+}
+
+// newPlan is the run of offer without its chunks' state, 33 bytes a chunk: enough to find
+// where its items go before the offer is accepted (CheckSpace), so that an offer nobody
+// accepted takes no memory in proportion to the sizes it announces (STO-08, #368).
+func newPlan(r *Receiver, offer protocol.Offer) *run {
 	ru := &run{r: r, offer: offer, start: time.Now(), speed: newSpeedMeter(), chunks: offer.ChunkSize, active: map[int]struct{}{},
 		live: map[net.Conn]struct{}{}}
 	ru.items = make([]*item, len(offer.Items))
 	for i, it := range offer.Items {
-		total := protocol.Chunks(it.Size, offer.ChunkSize)
-		ru.items[i] = &item{it: it, total: total, attempts: map[uint32]int{},
-			hashes: make([][32]byte, total), fresh: make([]bool, total)}
+		ru.items[i] = &item{it: it, total: protocol.Chunks(it.Size, offer.ChunkSize), attempts: map[uint32]int{}}
 	}
 	return ru
 }

@@ -3,6 +3,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -51,8 +52,8 @@ func (r *Receiver) CheckSpace(offer protocol.Offer) (Space, error) {
 	}
 	left := r.left(offer)
 	s := Space{Free: -1}
-	if left > 0 {
-		s.Need = left + max(offer.TotalBytes/100, spaceMargin)
+	if margin := max(offer.TotalBytes/100, spaceMargin); left > 0 {
+		s.Need = min(left, math.MaxInt64-margin) + margin // near the int64 limit, not wrapped below 0
 	}
 	free, err := engine.FreeSpace(r.OutDir)
 	if err == nil {
@@ -73,7 +74,7 @@ func (r *Receiver) left(offer protocol.Offer) int64 {
 		return offer.TotalBytes
 	}
 	defer root.Close()
-	ru := newRun(r, offer)
+	ru := newPlan(r, offer)
 	ru.root = root
 	place, err := ru.findRoot()
 	switch {
