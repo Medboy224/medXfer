@@ -213,13 +213,33 @@ func (s *DaemonServer) acceptPIN(conn *securechan.Conn, ch *session.Channel, msg
 	var name string
 	var err error
 	if msg.Type == pairing.TypePINWanted {
+		// Refused without a word on this screen: during a transfer (G2), while the demands are
+		// paused (G3), or past the connections that may wait for a typing (CR-12). The device
+		// that asked gets the refusal of no PIN to draw (PAIR-07).
+		release, ok := demand.Await()
+		if !ok {
+			reject()
+			return "", false, false
+		}
+		defer release()
+		quiet := false
 		// The PIN on screen answers, else one is drawn and shown (pin_requested).
 		name, err = pairing.AnswerPINWanted(ch, conn, func() (*pairing.PIN, error) {
 			if shown != nil {
 				return shown, nil
 			}
-			return demand.Get()
+			if s.transferring() {
+				quiet = true
+				return nil, pairing.ErrRefused
+			}
+			p, err := demand.Get()
+			quiet = errors.Is(err, pairing.ErrPINRequestsPaused)
+			return p, err
 		}, self)
+		if err != nil && quiet {
+			reject()
+			return "", false, false
+		}
 	} else {
 		pin := shown
 		if pin == nil {
