@@ -535,6 +535,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.connection.myHotspot, isNull);
   });
+
+  testWidgets('#364: timeout disconnection shows connection lost instead of peer disconnected', (tester) async {
+    final core = _core();
+    await _app(tester, core);
+
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': true}));
+    await tester.pumpAndSettle();
+    core.emit(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
+    await tester.pumpAndSettle();
+    expect(find.text('Connexion perdue.'), findsOneWidget);
+    expect(find.text("L'autre appareil s'est déconnecté."), findsNothing);
+
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': true}));
+    await tester.pumpAndSettle();
+    core.emit(const CoreEvent('disconnected', data: {'reason': 'peer requested disconnect'}));
+    await tester.pumpAndSettle();
+    expect(find.text("L'autre appareil s'est déconnecté."), findsOneWidget);
+
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': true}));
+    await tester.pumpAndSettle();
+    core.emit(const CoreEvent('disconnected', data: {'reason': 'user requested disconnect'}));
+    await tester.pumpAndSettle();
+    expect(find.text('Déconnecté.'), findsOneWidget);
+  });
 }
 
 class _SlowHotspot extends _Hotspot {

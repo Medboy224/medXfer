@@ -61,6 +61,7 @@
   "@noticePaired": {"placeholders": {"device": {"type": "String"}}},
   "noticePairFailed": "The connection failed. Check the PIN or QR code, then try again.",
   "noticeDisconnectedPeer": "The other device disconnected.",
+  "noticeConnectionLost": "Connection lost.",
   "noticeDisconnected": "Disconnected.",
   "noticeTrustEstablished": "{device} is now a trusted device.",
   "@noticeTrustEstablished": {"placeholders": {"device": {"type": "String"}}},

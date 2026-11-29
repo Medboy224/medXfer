@@ -59,6 +59,13 @@ func servePIN(t *testing.T, responder Options, c PINConfig) (addr string, screen
 	return ln.Addr().String(), screen, next(t, screen).code, serve(ln, nil, responder)
 }
 
+// samePIN makes every PIN drawn 000000. A new draw may repeat the old code (once in 10⁶ for 6
+// digits): the tests see a PIN destroyed by what is shown again, not by a code that differs
+// (#382).
+type samePIN struct{}
+
+func (samePIN) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
 // wrong is a PIN other than code, of the same length.
 func wrong(code string) string {
 	b := []byte(code)
@@ -116,12 +123,14 @@ func TestThreeFailuresDestroyThePIN(t *testing.T) {
 			t.Fatalf("attempt %d: %v", i+1, err)
 		}
 	}
-	fresh := next(t, screen)
-	if fresh.code == "" || fresh.code == code {
-		t.Fatalf("after %d failures the screen shows %q", PINAttempts, fresh.code)
+	fresh := next(t, screen) // a new draw shown: the PIN was destroyed
+	if fresh.code == "" {
+		t.Fatalf("after %d failures the screen shows no PIN", PINAttempts)
 	}
-	if _, err := JoinPIN(context.Background(), addr, code, device(t, "late")); !errors.Is(err, ErrRefused) {
-		t.Fatalf("the destroyed PIN: %v, want ErrRefused", err)
+	if fresh.code != code { // a draw that repeats the code makes the old PIN the new one (#382)
+		if _, err := JoinPIN(context.Background(), addr, code, device(t, "late")); !errors.Is(err, ErrRefused) {
+			t.Fatalf("the destroyed PIN: %v, want ErrRefused", err)
+		}
 	}
 	if _, err := JoinPIN(context.Background(), addr, fresh.code, initiator); err != nil {
 		t.Fatalf("the new PIN: %v", err)
@@ -167,12 +176,12 @@ func TestNoAttemptLeftLooksLikeAWrongPIN(t *testing.T) {
 // without confirming has used it (PAIR-04).
 func TestSilentAttemptCounts(t *testing.T) {
 	responder := device(t, "pc")
-	addr, screen, code, _ := servePIN(t, responder, PINConfig{Attempts: 1})
+	addr, screen, code, _ := servePIN(t, responder, PINConfig{Attempts: 1, Rand: samePIN{}})
 	if got := rawPIN(t, addr, device(t, "attacker"), wrong(code), false); len(got) != 1 || got[0].Type != TypePINReply {
 		t.Fatalf("got %+v", got)
 	}
-	if s := next(t, screen); s.code == "" || s.code == code {
-		t.Fatalf("after an attempt left unconfirmed the screen shows %q, want a new PIN", s.code)
+	if s := next(t, screen); s.code == "" { // a new draw shown, whatever its code (#382)
+		t.Fatal("after an attempt left unconfirmed the screen shows no new PIN")
 	}
 }
 
@@ -181,7 +190,7 @@ func TestSilentAttemptCounts(t *testing.T) {
 // and the TLS sessions differ on each side (bible §6.2, "Pourquoi le MITM échoue").
 func TestPINThroughARelayFails(t *testing.T) {
 	responder, initiator, relay := device(t, "pc"), device(t, "phone"), device(t, "relay")
-	addr, screen, code, _ := servePIN(t, responder, PINConfig{Attempts: 1})
+	addr, screen, code, _ := servePIN(t, responder, PINConfig{Attempts: 1, Rand: samePIN{}})
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -222,8 +231,8 @@ func TestPINThroughARelayFails(t *testing.T) {
 	if _, err := JoinPIN(context.Background(), ln.Addr().String(), code, initiator); !errors.Is(err, ErrRefused) {
 		t.Fatalf("through a relay: %v, want ErrRefused", err)
 	}
-	if s := next(t, screen); s.code == code {
-		t.Fatal("the relayed attempt was not counted")
+	if s := next(t, screen); s.code == "" { // a new draw shown, whatever its code (#382)
+		t.Fatal("the relayed attempt did not draw a new PIN")
 	}
 	if initiator.Trust.Contains(relay.Identity.Fingerprint) || responder.Trust.Contains(relay.Identity.Fingerprint) {
 		t.Fatal("the relay is trusted")
