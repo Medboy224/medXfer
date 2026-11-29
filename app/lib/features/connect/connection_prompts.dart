@@ -82,6 +82,7 @@ class _ConnectionPromptsState extends State<ConnectionPrompts> {
       PairFailed() => l.noticePairFailed,
       ConnectError(:final message) => message,
       PeerUnreachable(:final name) => l.noticePeerUnreachable(name),
+      Disconnected(timedOut: true) => l.noticeConnectionLost,
       Disconnected(:final byPeer) => byPeer ? l.noticeDisconnectedPeer : l.noticeDisconnected,
       TrustEstablished(:final name) => l.noticeTrustEstablished(name),
       TrustDeclined(:final noAnswer) => noAnswer ? l.noticeTrustNoAnswer : l.noticeTrustDeclined,

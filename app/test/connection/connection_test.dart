@@ -401,7 +401,19 @@ void main() {
     // Without a session, a disconnection says nothing.
     c.take(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
     await _settle();
-    expect(notices.whereType<Disconnected>().map((d) => d.byPeer), [true, false]);
+    expect(notices.whereType<Disconnected>().map((d) => (d.byPeer, d.timedOut)), [(true, false), (false, false)]);
+  });
+
+  test('#364: a timed-out disconnection is not attributed to the peer', () async {
+    final c = Connection(FakeCore());
+    final notices = <ConnectionNotice>[];
+    c.notices.listen(notices.add);
+    c.take(const CoreEvent('paired', data: {'ip': '10.0.0.2', 'device_name': 'PC'}));
+    c.take(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
+    await _settle();
+    final d = notices.whereType<Disconnected>().single;
+    expect(d.byPeer, isFalse);
+    expect(d.timedOut, isTrue);
   });
 
   test('the status gives the session after a restart of the interface', () {
