@@ -304,6 +304,7 @@ winrt::fire_and_forget FirewallAllowWithRunner(std::shared_ptr<std::atomic<bool>
     }
   } mta_guard{mta};
   bool ok = false;
+  bool marshaled = true;
   try {
     co_await winrt::resume_background();
     // Ensure threadpool threads belong to an MTA so IContextCallback can marshal back to ui (#325).
@@ -313,9 +314,9 @@ winrt::fire_and_forget FirewallAllowWithRunner(std::shared_ptr<std::atomic<bool>
     if (alive && !alive->load()) co_return;
     co_await ui;
   } catch (...) {
-    ok = false;
+    marshaled = false;
   }
-  if (alive && !alive->load()) co_return;
+  if (!marshaled || (alive && !alive->load())) co_return;
   if (done) done(ok);
 }
 
@@ -327,14 +328,11 @@ winrt::fire_and_forget FirewallAllowAsync(HWND owner,
     if (done) done(false);
     return {};
   }
+  auto release = std::shared_ptr<void>(nullptr, [](void*) { in_flight.store(false); });
   return FirewallAllowWithRunner(
       std::move(alive),
-      [owner]() -> bool {
-        struct ReleaseGuard {
-          std::atomic<bool>& flag;
-          ~ReleaseGuard() { flag.store(false); }
-        } guard{in_flight};
-
+      [owner, release = std::move(release)]() -> bool {
+        (void)release;
         const FirewallElevationRequest req = BuildFirewallElevationRequest(ProgramPath());
         if (req.file.empty()) return false;
 

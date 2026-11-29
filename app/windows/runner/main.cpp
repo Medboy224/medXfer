@@ -14,9 +14,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const bool apply_firewall = IsFirewallAllowCommand(argc, argv);
   if (argv) ::LocalFree(argv);
   if (apply_firewall) {
-    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool ok = FirewallApplyAllow();
-    ::CoUninitialize();
+    const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool ok = SUCCEEDED(hr) && FirewallApplyAllow();
+    if (SUCCEEDED(hr)) ::CoUninitialize();
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
   }
 
