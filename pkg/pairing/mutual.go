@@ -167,6 +167,9 @@ func (t *TrustTalk) Handle(m session.Message) (*session.Message, TrustEvent, err
 			return nil, TrustNothing, nil
 		}
 		t.acceptedAt = time.Time{}
+		if len(m.TagKey) != tagKeySize { // without K_AB the tags would fail without a word (DISC-11)
+			return nil, TrustNothing, nil
+		}
 		t.keepTagKey(m.TagKey, t.peer.Fingerprint)
 		if err := t.writeLocked(); err != nil {
 			return nil, TrustNothing, err

@@ -65,6 +65,26 @@ func TestTrustNeedsBothYes(t *testing.T) {
 	}
 }
 
+// CR-16 (plan of the audit of 29 November): a trust_commit whose key is not 32 bytes writes
+// nothing. It wrote the peer without a key, and said the trust established: the recognition by
+// tags then failed without a word (DISC-11, BLE-04).
+func TestTrustCommitWithABadKeyWritesNothing(t *testing.T) {
+	a, b := device(t, "a"), device(t, "b")
+	clock := time.Now()
+	ta, tb := talks(a, b, &clock)
+	handle(t, tb, ta.Offer(), TrustAsked)
+	yes, err := tb.Answer(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := handle(t, ta, yes, TrustEstablished)
+	commit.TagKey = commit.TagKey[:5]
+	handle(t, tb, *commit, TrustNothing)
+	if b.Trust.Contains(a.Identity.Fingerprint) {
+		t.Fatal("written with a key of 5 bytes")
+	}
+}
+
 // A no, or no answer within TrustAnswerTime, writes nothing, on either side.
 func TestTrustDeclinedOrUnansweredWritesNothing(t *testing.T) {
 	a, b := device(t, "a"), device(t, "b")
