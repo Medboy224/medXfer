@@ -312,6 +312,13 @@ Ajouté le 25/11/2026 après la revue intégrale du cœur Go du même jour (#297
 ### Lot « Préparation G4 » (dans J8, avant la bêta)
 Décision R6 du plan de revue (25/11/2026) : les constats de #283 (suivi par BLE avec un défi répété, borne d'essais du PIN à la demande), juste après la « Revue du cœur » et avant la bêta, pour que les testeurs ne soient pas exposés au suivi par BLE. Il change le format des étiquettes BLE (version du protocole à trancher) et le dossier G4 ; toute retouche de `pkg/pake`, gelé jusqu'à G4, demande l'accord du développeur. Son plan est à écrire au début du lot.
 
+### Lot « Audit du 29 novembre » (dans J8, avant la bêta)
+Le 29 novembre 2026, le développeur apporte deux documents de recherche : un audit de sécurité et de fiabilité de tout le projet, et une revue cryptographique.
+- **Le tri :** chaque constat est confirmé à la lecture, à reproduire, ou corrigé quand le document se trompe. Comme pour la revue du cœur, chaque correction part d'un test qui échoue.
+- **Les lots :** par domaine, Go pour Claude, application et natif pour Gemini, avec une issue par lot.
+- **L'ordre (décision A3) :** le lot des offres et des entiers d'abord, car un pair appairé peut faire planter le receveur, ou un émetteur 32 bits, avant même l'acceptation d'une offre. Puis G4-2, G4-3, et la vague 1.
+- **Plan :** [medxfer-plan-audit-29-11.md](medxfer-plan-audit-29-11.md).
+
 ### J9 — macOS et iOS · à planifier quand la gate G8 est levée
 Prototype G2b, Bonjour, permission « réseau local », comportement en arrière-plan sur iPhone, empaquetage et distribution. Pas de plan détaillé avant que l'environnement macOS existe.
 
