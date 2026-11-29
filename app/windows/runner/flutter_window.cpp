@@ -17,6 +17,7 @@ bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
   }
+  alive_ = std::make_shared<std::atomic<bool>>(true);
 
   RECT frame = GetClientArea();
 
@@ -121,7 +122,7 @@ bool FlutterWindow::OnCreate() {
   firewall_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "dev.medxfer.app/firewall",
       &flutter::StandardMethodCodec::GetInstance());
-  firewall_channel_->SetMethodCallHandler([](const auto& call, auto result) {
+  firewall_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
     if (call.method_name() == "status") {
       flutter::EncodableList networks;
       for (const auto& n : FirewallStatus()) {
@@ -133,7 +134,10 @@ bool FlutterWindow::OnCreate() {
       }
       result->Success(flutter::EncodableValue(networks));
     } else if (call.method_name() == "allow") {
-      result->Success(flutter::EncodableValue(FirewallAllow()));
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
+      FirewallAllowAsync(GetHandle(), alive_, [reply](bool allowed) {
+        reply->Success(flutter::EncodableValue(allowed));
+      });
     } else {
       result->NotImplemented();
     }
@@ -269,6 +273,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (alive_) alive_->store(false);
   hotspot_.Stop();
   wifi_join_.Leave();
   ble_ = nullptr;
