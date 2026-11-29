@@ -292,7 +292,7 @@ func (s *Sender) span(size int64, index uint32) (int64, int64) {
 
 // chunk appends to out the answer to a request: the CHUNK, or a CHUNK_ERR.
 func (s *Sender) chunk(out, data []byte, item, index uint32) []byte {
-	if int(item) >= len(s.paths) {
+	if uint64(item) >= uint64(len(s.paths)) { // not int: on 32 bits, an item ≥ 2^31 is negative
 		return protocol.AppendChunkError(out, item, index, protocol.ChunkErrNoSuchChunk)
 	}
 	it := s.offer.Items[item]
@@ -328,7 +328,7 @@ func (s *Sender) digest(out, data []byte, item uint32) []byte {
 	fail := func(code uint16) []byte {
 		return protocol.AppendChunkError(out, item, protocol.DigestIndex, code)
 	}
-	if int(item) >= len(s.paths) {
+	if uint64(item) >= uint64(len(s.paths)) { // as in chunk
 		return fail(protocol.ChunkErrNoSuchChunk)
 	}
 	i := int(item)

@@ -553,7 +553,7 @@ Le champ CRC32 est supprimé : TLS authentifie chaque enregistrement. Le contrô
 | `0x20` | `DATA_JOIN` | `transfer_id` (16 octets) |
 | `0x21` | `CHUNK_REQ` | `item` u32 ‖ `index` u32 |
 | `0x22` | `CHUNK` | `item` u32 ‖ `index` u32 ‖ `length` u32 ‖ `sha256` (32 octets) ‖ données. Taille de l'en-tête de chunk : **44 octets**. |
-| `0x23` | `CHUNK_ERR` | `item` u32 ‖ `index` u32 ‖ `code` u16 (`SOURCE_CHANGED`, `READ_ERROR`). En réponse à un `DIGEST_REQ`, `index` vaut `0xFFFFFFFF`. |
+| `0x23` | `CHUNK_ERR` | `item` u32 ‖ `index` u32 ‖ `code` u16 (1 `READ_ERROR`, 2 `SOURCE_CHANGED`, 3 : élément ou chunk hors de l'offre, sur 32 bits comme sur 64, #368 : `TestSenderRefusesAnItemPastInt32`). En réponse à un `DIGEST_REQ`, `index` vaut `0xFFFFFFFF`. |
 | `0x24` | `DIGEST_REQ` | `item` u32 |
 | `0x25` | `DIGEST` | `item` u32 ‖ `digest` (32 octets) |
 | `0x26` | `DONE` | `status` u8 (0 : tout reçu ; 1 : des éléments sautés ou en échec) |
@@ -747,8 +747,8 @@ func SafeRelPath(p string) (string, error) {
 | `STO-04` | Commit groupé : 64 Mio ou 2 s (paramètres). Il tourne en arrière-plan : la réception continue pendant le `fsync`. Quand le suivant est dû et que le précédent n'est pas fini, l'écrivain attend : le disque donne le rythme, et une coupure de courant coûte au plus deux commits à renvoyer. L'erreur d'un commit est rendue à l'appel suivant. | 📏 ; arrière-plan en WP-E.5 du plan du câble : 40 → 57,7 MB/s vers un disque dur qui écrit 64 MB/s ; **J8** : WP-8.5 |
 | `STO-05` | Enregistrements du journal protégés par CRC ; queue déchirée ignorée. | ✅ |
 | `STO-06` | À la reprise, vérification des 8 derniers chunks ; mode complet disponible. | ✅ |
-| `STO-07` | Disque plein = pause propre, pas d'échec ni de suppression. | ✅ |
-| `STO-08` | Mémoire du récepteur bornée : `N × 2 × chunk_size` (supprime la table `pending` non bornée du code actuel). | ✅ |
+| `STO-07` | Disque plein = pause propre, pas d'échec ni de suppression. | ✅ ; l'espace qu'une offre demande ne déborde pas près de la limite d'un `int64` (#368 : `TestCheckSpaceDoesNotWrap`) |
+| `STO-08` | Mémoire du récepteur bornée : `N × 2 × chunk_size` (supprime la table `pending` non bornée du code actuel). Avant l'acceptation, une offre ne prend aucune mémoire en proportion des tailles qu'elle annonce ; l'état de chaque chunk, 33 octets, n'est alloué qu'au début de la réception. | ✅ ; avant l'acceptation (#368) : `TestCheckSpaceTakesNoMemoryPerChunk` |
 | `STO-15` | Android : à partir de l'API 30, les fichiers reçus vont directement dans `Download/medXfer/` par chemin ; `.part`, `fsync` et renommage y fonctionnent sans permission (Android 16, G2A-10). Repli MediaStore pour Android 10 et avant, et pour un dossier choisi par l'utilisateur (SAF), avec copie après réception (1 Gio en 2,9 à 3,7 s sur le téléphone de test). | 📏 décision en J6b, Android 10 et SAF non testés ; **J8** : WP-8.9 (essais réels, dossier choisi) |
 | `STO-16` | Côté émetteur, les fichiers choisis sont lus **là où ils sont, jamais copiés** : l'interface passe au cœur leur chemin, ou sous Android un descripteur ouvert sur l'URI `content://` du sélecteur système. Un sélecteur qui copie dans un dossier temporaire ou dans le cache (comportement par défaut de certains plugins Flutter) est interdit : les copies doublent la place prise et restent (13 Gio trouvés sur le téléphone de test, #137). | ✅ tableau de bord (#137) ; ✅ cœur : `send` accepte des descripteurs (J6b, WP-B.0) ; 📏 application en J6b ; **J8** : WP-8.2 (les lecteurs lisent aussi sur place) et WP-8.9 |
 
@@ -896,8 +896,8 @@ Valeurs par défaut ; toutes sont des paramètres (règle R4).
 | `LIM-02` | Durée du handshake TLS | 5 s |
 | `LIM-03` | Taille cumulée lue en état `UNAUTH` | 4 Kio |
 | `LIM-04` | Charge `CONTROL` | 1 Mio |
-| `LIM-05` | Éléments par offre / taille JSON du manifeste | 100 000 / 16 Mio |
-| `LIM-06` | Longueur d'un chemin / d'un composant | 1024 / 255 octets |
+| `LIM-05` | Éléments par offre / taille JSON du manifeste / chunks par élément | 100 000 / 16 Mio / 2²⁴. Une offre en pages se vérifie page par page : la page qui dépasse est refusée à son arrivée, pas après la dernière (audit du 29 novembre, lot O, #368 : `TestPagedOfferIsBoundedAsItArrives`, `TestItemOfTooManyChunksIsRefused`) |
+| `LIM-06` | Longueur d'un chemin / d'un composant | 1024 / 255 octets ; le chemin se vérifie aussi à l'arrivée de chaque page (#368) |
 | `LIM-07` | Flux de données par transfert | 1 à 8 ; l'émetteur ferme aussitôt toute connexion de données au-delà de 8, chacune tenant environ 6 Mio de tampons (lot Revue R-3, #313 : `TestSenderRefusesConnectionsOverMaxWorkers`) |
 | `LIM-08` | Transferts actifs simultanés par appareil de confiance | 1 (les autres attendent) |
 
