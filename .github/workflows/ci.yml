@@ -16,8 +16,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       # The Go of go.mod's toolchain line, which go downloads itself if setup-go gave an older one.
@@ -54,10 +54,10 @@ jobs:
   tools:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the size of a pull request is counted from its base
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: staticcheck
@@ -92,11 +92,11 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: subosito/flutter-action@v2.9.1
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
         with:
           flutter-version: 3.47.6
           channel: stable
@@ -104,7 +104,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
       - run: bash scripts/build-lib.sh && bash scripts/stage-app-native.sh
         working-directory: .
-      - run: flutter pub get
+      # The Dart packages of pubspec.lock, and no other version (lot C of the audit, H-21).
+      - run: flutter pub get --enforce-lockfile
       - run: flutter analyze
       - run: flutter test
       - run: flutter build linux --release
@@ -123,11 +124,11 @@ jobs:
     env:
       APT_MIRROR: http://azure.archive.ubuntu.com
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: subosito/flutter-action@v2.9.1
+      - uses: subosito/flutter-action@1508160852fb97248640997f7cfb38da241df0ba # v2.9.1
         with:
           flutter-version: 3.47.6
           channel: stable
@@ -135,10 +136,20 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libgtk-3-dev
       # Clang 18 from LLVM's own repository, not the 14 of 22.04: zxing builds aggregates with
       # parentheses (C++20, P0960), which clang knows from version 16. The libstdc++ stays that
-      # of 22.04, so the package runs there.
-      - run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          sudo bash llvm.sh 18
+      # of 22.04, so the package runs there. LLVM's key is checked by its fingerprint, and apt
+      # checks the packages with it alone: no script of theirs runs as root (lot C of the audit,
+      # H-21).
+      - env:
+          LLVM_KEY: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm.asc
+          keys=$(gpg --show-keys --with-colons llvm.asc | awk -F: '$1 == "pub" {p = 1; next} $1 == "fpr" && p {print $10; p = 0}')
+          if [ "$keys" != "$LLVM_KEY" ]; then echo "LLVM's key is not the one expected: $keys"; exit 1; fi
+          gpg --dearmor < llvm.asc | sudo tee /usr/share/keyrings/llvm.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18
           mkdir -p "$HOME/clang"
           ln -s /usr/bin/clang-18 "$HOME/clang/clang"
           ln -s /usr/bin/clang++-18 "$HOME/clang/clang++"
@@ -146,7 +157,7 @@ jobs:
       - run: bash scripts/package-linux.sh dist
       - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.tar.gz ubuntu:22.04
       - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.tar.gz ubuntu:24.04
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: medxfer-linux-x64
           path: dist/medxfer-*-linux-x64.tar.gz
