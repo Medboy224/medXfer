@@ -5,6 +5,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,21 +18,25 @@ import (
 // names, then generic patterns that catch secrets nobody registered.
 type Redactor struct {
 	mu      sync.RWMutex
-	secrets map[string]string // value -> label
-	order   []string          // secrets, longest first
+	secrets map[string]string   // value -> label
+	byLabel map[string][]string // label -> its values, oldest first
 }
 
 // Secrets is the process-wide redactor used by the journal and the diagnostic bundle. Code
 // that creates a secret registers it here at once.
 var Secrets = NewRedactor()
 
-const maxRedactorSecrets = 256 // rotated PINs accumulate; keep the newest
+// maxRedactorSecrets bounds the secrets of one label, the newest kept: rotated PINs make room
+// among themselves, never by dropping a secret of another kind still in use (CR-13, M-6).
+const maxRedactorSecrets = 64
 
 // NewRedactor returns a redactor with no registered secret.
-func NewRedactor() *Redactor { return &Redactor{secrets: map[string]string{}} }
+func NewRedactor() *Redactor {
+	return &Redactor{secrets: map[string]string{}, byLabel: map[string][]string{}}
+}
 
-// Add registers secret values to mask as [label]. Values shorter than 4 characters are
-// ignored: masking them would garble ordinary text.
+// Add registers secret values to mask as [label]; a value added again counts as the newest.
+// Values shorter than 4 characters are ignored: masking them would garble ordinary text.
 func (r *Redactor) Add(label string, values ...string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -39,14 +44,15 @@ func (r *Redactor) Add(label string, values ...string) {
 		if len(v) < 4 {
 			continue
 		}
-		if _, ok := r.secrets[v]; !ok {
-			r.order = append(r.order, v)
+		if old, ok := r.secrets[v]; ok {
+			r.byLabel[old] = slices.DeleteFunc(r.byLabel[old], func(s string) bool { return s == v })
 		}
 		r.secrets[v] = label
-	}
-	for len(r.order) > maxRedactorSecrets {
-		delete(r.secrets, r.order[0])
-		r.order = r.order[1:]
+		r.byLabel[label] = append(r.byLabel[label], v)
+		if q := r.byLabel[label]; len(q) > maxRedactorSecrets {
+			delete(r.secrets, q[0])
+			r.byLabel[label] = q[1:]
+		}
 	}
 }
 
@@ -59,22 +65,30 @@ var (
 	reWinPath   = regexp.MustCompile(`(?i)\b[a-z]:(?:\\(?:[^\\/"'\r\n<>|:*?]*\\)*|/(?:[^\\/"'\r\n<>|:*?]*/)*)[^\\/\s"'<>|:*?,;]*`)
 	reUnixPath  = regexp.MustCompile(`(?:/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b)[^\s"'<>|]*`)
 	reAuth      = regexp.MustCompile(`(?i)(authorization:?\s*)(bearer\s+)?\S+`)
-	reTokenKV   = regexp.MustCompile(`(?i)\b(token|pin|code|secret|password|key)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+`)
-	reSubproto  = regexp.MustCompile(`token\.[0-9a-fA-F]+`)
-	reLongHex   = regexp.MustCompile(`\b[0-9a-fA-F]{24,}\b`)
-	rePairing   = regexp.MustCompile(`\b\d{3}-\d{3}\b`)
+	reTokenKV   = regexp.MustCompile(`(?i)\b(token|pin|code|secret|password|passphrase|key)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+`)
+	// The secret of a QR code (s= of a medxfer:// URI), its & as is, escaped in JSON or in a URL.
+	reQRSecret = regexp.MustCompile(`(?i)((?:[?&]|\\u0026|%26)s=)[A-Za-z0-9_-]{16,}`)
+	reSubproto = regexp.MustCompile(`token\.[0-9a-fA-F]+`)
+	reLongHex  = regexp.MustCompile(`\b[0-9a-fA-F]{24,}\b`)
+	rePairing  = regexp.MustCompile(`\b\d{3}-\d{3}\b`)
 )
 
 // Redact returns s with every secret and personal datum masked.
 func (r *Redactor) Redact(s string) string {
 	r.mu.RLock()
-	secrets := append([]string(nil), r.order...)
+	secrets := make([]string, 0, len(r.secrets))
 	labels := make(map[string]string, len(r.secrets))
 	for k, v := range r.secrets {
+		secrets = append(secrets, k)
 		labels[k] = v
 	}
 	r.mu.RUnlock()
-	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	sort.Slice(secrets, func(i, j int) bool { // longest first, then a fixed order
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
+		}
+		return secrets[i] < secrets[j]
+	})
 	for _, v := range secrets {
 		s = strings.ReplaceAll(s, v, "["+labels[v]+"]")
 	}
@@ -84,6 +98,7 @@ func (r *Redactor) Redact(s string) string {
 	s = reUnixPath.ReplaceAllString(s, "[PATH]")
 	s = reAuth.ReplaceAllString(s, "${1}[TOKEN]")
 	s = reSubproto.ReplaceAllString(s, "token.[TOKEN]")
+	s = reQRSecret.ReplaceAllString(s, "${1}[REDACTED]")
 	s = reTokenKV.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = reLongHex.ReplaceAllString(s, "[HEX]")
 	s = rePairing.ReplaceAllString(s, "[CODE]")

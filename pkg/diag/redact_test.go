@@ -49,8 +49,8 @@ func TestRedactorKeepsNewestSecrets(t *testing.T) {
 	for i := 0; i < maxRedactorSecrets+10; i++ {
 		r.Add("PIN", strings.Repeat("z", 4)+string(rune('A'+i%26))+strings.Repeat("y", i/26))
 	}
-	if len(r.order) != maxRedactorSecrets || len(r.secrets) != maxRedactorSecrets {
-		t.Fatalf("redactor holds %d/%d secrets; want %d", len(r.order), len(r.secrets), maxRedactorSecrets)
+	if len(r.byLabel["PIN"]) != maxRedactorSecrets || len(r.secrets) != maxRedactorSecrets {
+		t.Fatalf("redactor holds %d/%d secrets; want %d", len(r.byLabel["PIN"]), len(r.secrets), maxRedactorSecrets)
 	}
 }
 
