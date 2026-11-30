@@ -44,7 +44,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-4** Blocage de `serveConn` après une écriture ratée | `for range ready {}` ne rend pas les tampons à `free` (`pkg/transfer/sender.go:232-233`) ; la goroutine de préparation reste bloquée sur `<-free` (`:209`) | ✅ | T |
 | **H-8** Arrêt du Web Share bloqué par un envoi lent | `up.mu` est tenu pendant `io.Copy` du corps (`pkg/webshare/uploads.go:331-350`), sans délai de lecture du corps (`session.go:188-190`) ; `end()` appelle `dropUploads()` avant d'arrêter le serveur (`session.go:262`) | ✅ | W |
 | **H-11** Tous les `.part` ouverts à l'acceptation d'un envoi Web Share | `Answer` ouvre un fichier par élément, jusqu'à 1 000 (`pkg/webshare/uploads.go:230-237`, `:27`) | ✅ | W |
-| **H-12** `fetchPeer` lit sans limite | `io.ReadAll(conn)` pendant 1,5 s (`cmd/xfer/main.go:1668`) | ✅ | D |
+| **H-12** `fetchPeer` lit sans limite | `io.ReadAll(conn)` pendant 1,5 s (`cmd/xfer/main.go:1668`) ; reproduit : 128 Mio lus, un port de 70000 accepté | ✅ reproduit (lot D) | D |
 | **H-21** CI : script tiers exécuté en `root`, actions épinglées par étiquette | `wget llvm.sh` puis `sudo bash` (`.github/workflows/ci.yml`, job `package-linux`) ; actions en `@v7` ; `flutter pub get` sans `--enforce-lockfile` | ✅ | C |
 | **CR-07** `/dl/{key}` ne vérifie pas l'adresse épinglée | `handleDownload` n'appelle pas `allowIP` (`pkg/webshare/items.go:124-139`). `WEB-09` décrit cette option comme désactivée par défaut. | ✅ | W |
 | **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | ✅ reproduit (lot S) | S |
@@ -73,7 +73,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **Question 14 du dossier** Mot de passe du réseau créé, tiré à neuf | ✅ : `drawNetwork`, 12 caractères sur 32, soit 60 bits, `Random.secure()`, à chaque démarrage (`app/lib/platform/hotspot.dart:319-327`) | G4-3 |
 | **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter | 🔎 | X |
 | **CR-15** Web Share en TLS 1.2 sans liste de suites ; reproduit : un client CBC seul était servi (lot W) | ✅ | W |
-| **CR-18 / M-14** Découverte : un nom d'instance usurpé éclipse un appareil de confiance | 🔎 | D |
+| **CR-18 / M-14** Découverte : un nom d'instance usurpé éclipse un appareil de confiance. Reproduit, comme la table des balises sans borne et une sonde par balise entendue ; chaque adresse d'un même réseau est maintenant une entrée (décision du 30 novembre) | ✅ reproduit (lot D) | D |
 
 ### 2.3 Moyens et mineurs
 
@@ -86,7 +86,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 |---|---|
 | M-8, M-9, M-11 : moteur de transfert. Reproduits dans le lot T ; pour M-9, la connexion acceptée pendant l'arrêt, l'attente de `hashAhead` et de `reportProgress` restant préventive | T |
 | M-10, M-12, M-13 : stockage | S |
-| M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte) | D |
+| M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte). ✏️ M-5 et M-14 sont reproduits et corrigés (lot D, première PR) : `pkg/pairing` ne nettoyait pas les noms qu'il lit, et un nom d'instance pouvait porter une séquence d'échappement ou « (trusted) ». M-7 suit dans une seconde PR | D |
 | M-15 : API, banc réseau, `xfer share`. ✏️ Les six points de `pkg/api` sont reproduits et corrigés (lot A) ; le banc réseau et `xfer share` suivent dans #401 | A |
 | M-16 : BLE natif | V (Windows), N2 (Android) |
 | M-17 : service de premier plan | N1 |
