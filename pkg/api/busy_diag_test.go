@@ -57,6 +57,11 @@ func TestRedialDuringAnotherTransferIsRefused(t *testing.T) {
 	if e := na.WaitEventAny(60*time.Second, "transfer_complete", "transfer_failed"); e.Event != "transfer_complete" {
 		t.Fatalf("c's transfer: %s %s", e.Event, e.Data)
 	}
+	// c, the sender, writes its report before its own transfer_complete: the test ends once it
+	// is written, or Windows cannot remove c's folder while it is being written (#395).
+	if e := nc.WaitEventAny(60*time.Second, "transfer_complete", "transfer_failed"); e.Event != "transfer_complete" {
+		t.Fatalf("c's side of the transfer: %s %s", e.Event, e.Data)
+	}
 	a.mu.RLock()
 	peer := a.trustPeer
 	a.mu.RUnlock()
