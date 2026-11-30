@@ -86,7 +86,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 |---|---|
 | M-8, M-9, M-11 : moteur de transfert. Reproduits dans le lot T ; pour M-9, la connexion acceptée pendant l'arrêt, l'attente de `hashAhead` et de `reportProgress` restant préventive | T |
 | M-10, M-12, M-13 : stockage | S |
-| M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte). ✏️ M-5 et M-14 sont reproduits et corrigés (lot D, première PR) : `pkg/pairing` ne nettoyait pas les noms qu'il lit, et un nom d'instance pouvait porter une séquence d'échappement ou « (trusted) ». M-7 suit dans une seconde PR | D |
+| M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte). ✏️ M-5 et M-14 sont reproduits et corrigés (lot D, première PR) : `pkg/pairing` ne nettoyait pas les noms qu'il lit, et un nom d'instance pouvait porter une séquence d'échappement ou « (trusted) ». M-7 est reproduit et corrigé (seconde PR) : `xfer node` répondait « déjà appairé » à n'importe qui, vérifiait `ID-05` avant le QR ou le PIN, et ne fermait pas le PIN remplacé par `pair --pin`. La même PR règle #387 (un appareil par adresse dans les listes), vu à l'essai réel de la première | D |
 | M-15 : API, banc réseau, `xfer share`. ✏️ Les six points de `pkg/api` sont reproduits et corrigés (lot A) ; le banc réseau et `xfer share` suivent dans #401 | A |
 | M-16 : BLE natif | V (Windows), N2 (Android) |
 | M-17 : service de premier plan | N1 |

@@ -175,24 +175,19 @@ func (s *DaemonServer) handleSetConfig(rs Responder, req RequestMessage) {
 	s.Broadcast(NewEvent("status", s.getStatus(), req.ID))
 }
 
+// discoverPeers finds the devices on the network; tests replace it.
+var discoverPeers = discovery.DiscoverPeers
+
 func (s *DaemonServer) handleScan(rs Responder, req RequestMessage) {
 	go func() {
-		peers, err := discovery.DiscoverPeers(2 * time.Second)
+		peers, err := discoverPeers(2 * time.Second)
 		if err != nil {
 			rs.Reply(NewEvent("action_error", map[string]string{"error": err.Error()}, req.ID))
 			return
 		}
 
-		var filtered []discovery.Peer
-		seen := make(map[string]bool)
-		for _, p := range peers {
-			if !seen[p.HostIP] {
-				seen[p.HostIP] = true
-				filtered = append(filtered, p)
-			}
-		}
-
-		rs.Reply(NewEvent("peers_list", s.recognize(filtered), req.ID))
+		// One entry per device: two may share an address (the app and xfer in Termux, #387).
+		rs.Reply(NewEvent("peers_list", s.recognize(peers), req.ID))
 	}()
 }
 
