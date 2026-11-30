@@ -71,7 +71,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **CR-17** Points de l'audit #156 dans `pkg/pake` ; suite absente du `CI` sur TLS | ↪ #283 (3d, 3g) | G4-3 |
 | **CR-14** `K_pad` tiré de la clé privée ECDSA (question 10 du dossier) | ✅ tiré du secret local (décision A4, #394) | G4-3 |
 | **Question 14 du dossier** Mot de passe du réseau créé, tiré à neuf | ✅ : `drawNetwork`, 12 caractères sur 32, soit 60 bits, `Random.secure()`, à chaque démarrage (`app/lib/platform/hotspot.dart:319-327`) | G4-3 |
-| **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter | 🔎 | X |
+| **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter. Les trois défauts du masqueur sont reproduits et corrigés (lot X) ; aucun journal du cœur ni de l'application ne cite aujourd'hui ces secrets en clair : la fuite elle-même est préventive. Les journaux Flutter vont en F2 | ✅ reproduit (lot X) | X |
 | **CR-15** Web Share en TLS 1.2 sans liste de suites ; reproduit : un client CBC seul était servi (lot W) | ✅ | W |
 | **CR-18 / M-14** Découverte : un nom d'instance usurpé éclipse un appareil de confiance. Reproduit, comme la table des balises sans borne et une sonde par balise entendue ; chaque adresse d'un même réseau est maintenant une entrée (décision du 30 novembre) | ✅ reproduit (lot D) | D |
 

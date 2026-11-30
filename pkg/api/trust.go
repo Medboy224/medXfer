@@ -246,6 +246,7 @@ func (s *DaemonServer) handlePairShow(rs Responder, req RequestMessage) {
 		return
 	}
 	u := inv.URI(id.Fingerprint, discovery.GetPrimaryLocalIP(), ln.Addr().(*net.TCPAddr).Port)
+	diag.Secrets.Add("QR secret", pairing.EncodeSecret(u.Secret)) // no journal line or bundle may reveal it
 	s.mu.Lock()
 	s.invite, s.inviteTrust = inv, p.Trust
 	s.mu.Unlock()
