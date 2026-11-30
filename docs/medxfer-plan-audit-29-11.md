@@ -45,7 +45,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-8** Arrêt du Web Share bloqué par un envoi lent | `up.mu` est tenu pendant `io.Copy` du corps (`pkg/webshare/uploads.go:331-350`), sans délai de lecture du corps (`session.go:188-190`) ; `end()` appelle `dropUploads()` avant d'arrêter le serveur (`session.go:262`) | ✅ | W |
 | **H-11** Tous les `.part` ouverts à l'acceptation d'un envoi Web Share | `Answer` ouvre un fichier par élément, jusqu'à 1 000 (`pkg/webshare/uploads.go:230-237`, `:27`) | ✅ | W |
 | **H-12** `fetchPeer` lit sans limite | `io.ReadAll(conn)` pendant 1,5 s (`cmd/xfer/main.go:1668`) ; reproduit : 128 Mio lus, un port de 70000 accepté | ✅ reproduit (lot D) | D |
-| **H-21** CI : script tiers exécuté en `root`, actions épinglées par étiquette | `wget llvm.sh` puis `sudo bash` (`.github/workflows/ci.yml`, job `package-linux`) ; actions en `@v7` ; `flutter pub get` sans `--enforce-lockfile` | ✅ | C |
+| **H-21** CI : script tiers exécuté en `root`, actions épinglées par étiquette | `wget llvm.sh` puis `sudo bash` (`.github/workflows/ci.yml`, job `package-linux`) ; actions en `@v7` ; `flutter pub get` sans `--enforce-lockfile`. Corrigé (lot C) : le dépôt apt de LLVM, sa clé vérifiée par son empreinte ; les actions épinglées par commit ; le verrouillage imposé dans la CI et les trois scripts de paquet | ✅ | C |
 | **CR-07** `/dl/{key}` ne vérifie pas l'adresse épinglée | `handleDownload` n'appelle pas `allowIP` (`pkg/webshare/items.go:124-139`). `WEB-09` décrit cette option comme désactivée par défaut. | ✅ | W |
 | **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | ✅ reproduit (lot S) | S |
 | **H-5** Minuteur des lots non attendu par `Run` | course entre goroutines ; reproduite sur une annulation pendant la vidange du lot | ✅ reproduit (lot T) | T |
@@ -92,7 +92,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 | M-17 : service de premier plan | N1 |
 | M-18 à M-20 : Android et Linux, divers | N2 |
 | M-21 à M-25 : Flutter (DHCP, `pair_link`, `ffi_core`, processus, lecteurs) ; M-23 va en F1 avec H-13, même fichier | F1, F2 |
-| M-26 : scripts (`check-prod-binary.sh` sans `libmedxfer`, `test-fresh-linux.sh`, paquets) | C |
+| M-26 : scripts (`check-prod-binary.sh` sans `libmedxfer`, `test-fresh-linux.sh`, paquets). ✏️ Reproduits et corrigés (lot C) : le paquet Linux de la CI donnait ses fichiers à l'utilisateur 1001 ; un import interdit dans `libmedxfer` passait le contrôle ; un nom d'archive était exécuté dans le conteneur ; le mot de passe de la clé Android passait en argument | C |
 | D-1 : test Flutter instable sous charge (`ble_link_test.dart:516`) | F1 : le reproduire ; s'il l'est, issue `test-instable` (règle 6) |
 | D-2 : deux alertes `staticcheck`. ✏️ Elles sont déjà listées dans la PR #359, et le code mort de #314 attend le jalon de dette | ↪ |
 | §6 des documents : mineurs et dette | dette, après la bêta |
