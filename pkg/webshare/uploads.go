@@ -41,6 +41,7 @@ const (
 	upRefused   = "refused"
 	upDone      = "done"
 	upCancelled = "cancelled"
+	upFailed    = "failed" // a file could not be made durable or named (H-9)
 )
 
 type upload struct {
@@ -50,20 +51,51 @@ type upload struct {
 	files  []*upFile
 	total  int64
 	said   time.Time // the last upload_progress
+
+	// The chunk being read holds mu while its body comes: CancelUpload, and the end of the
+	// session, end that read first (H-8). Under readMu.
+	readMu   sync.Mutex
+	stopRead func()
+	stopping bool
+}
+
+// reading records how to end the read of the chunk under way (nil: none); once the upload is
+// being stopped, that read ends at once.
+func (up *upload) reading(stop func()) {
+	up.readMu.Lock()
+	defer up.readMu.Unlock()
+	up.stopRead = stop
+	if stop != nil && up.stopping {
+		stop()
+	}
+}
+
+// interrupt ends the read of the chunk under way, and of any to come.
+func (up *upload) interrupt() {
+	up.readMu.Lock()
+	defer up.readMu.Unlock()
+	up.stopping = true
+	if up.stopRead != nil {
+		up.stopRead()
+	}
 }
 
 // counting writes a chunk to its file, and counts what is written as it goes. The upload's
 // lock is held.
 type counting struct {
-	s  *Session
-	up *upload
-	f  *upFile
+	s    *Session
+	up   *upload
+	f    *upFile
+	werr error // the file's, not the network's
 }
 
 func (c *counting) Write(p []byte) (int, error) {
 	n, err := c.f.f.Write(p)
 	c.f.received += int64(n)
 	c.s.progress(c.up)
+	if err != nil {
+		c.werr = err
+	}
 	return n, err
 }
 
@@ -89,7 +121,8 @@ type upFile struct {
 	Size     int64
 	received int64
 	part     string   // the part file, while it comes
-	f        *os.File // open while it comes
+	made     bool     // the part file exists, made by this upload
+	f        *os.File // open while one of its chunks is written: never all at once (H-11)
 	final    string   // the name it got once complete
 }
 
@@ -225,27 +258,60 @@ func (s *Session) Answer(ticket string, accept bool) error {
 		return nil
 	}
 	if err := os.MkdirAll(s.opts.ReceiveDir, 0o755); err != nil {
+		s.fail(up, true) // nothing written: the quota comes back
 		return err
 	}
+	// The part files are made as their first chunk comes, each open only while one of its
+	// chunks is written (H-11).
 	for i, f := range up.files {
 		f.part = filepath.Join(s.opts.ReceiveDir, fmt.Sprintf(".medxfer-%s-%d.part", ticket, i))
-		file, err := os.OpenFile(f.part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err != nil {
-			s.drop(up)
-			up.state = upCancelled
-			s.release(up, true)
-			return err
-		}
-		f.f = file
 	}
 	up.state = upAccepted
 	s.emit(Event{Kind: "upload_accepted", Data: map[string]any{"ticket": ticket}})
 	for i, f := range up.files {
-		if f.Size == 0 {
-			s.complete(up, i)
+		if f.Size > 0 {
+			continue
+		}
+		err := s.openPart(f)
+		if err == nil {
+			err = s.complete(up, i)
+		}
+		if err != nil {
+			s.fail(up, false)
+			return err
 		}
 	}
 	return nil
+}
+
+// openPart opens f's part file to write its next chunk: made by its first one (never a file
+// already there), opened again by the others.
+func (s *Session) openPart(f *upFile) error {
+	flag := os.O_WRONLY
+	if !f.made {
+		flag |= os.O_CREATE | os.O_EXCL
+	}
+	file, err := os.OpenFile(f.part, flag, 0o644)
+	if err != nil {
+		return err
+	}
+	f.made = true
+	if _, err := file.Seek(f.received, io.SeekStart); err != nil {
+		_ = file.Close()
+		return err
+	}
+	f.f = file
+	return nil
+}
+
+// fail ends an upload a file of which could not be written, made durable or named (H-9): its
+// incomplete files go, the complete ones stay; the guest reads "failed", the host is told.
+// Its lock is held.
+func (s *Session) fail(up *upload, refund bool) {
+	s.drop(up)
+	up.state = upFailed
+	s.release(up, refund)
+	s.emit(Event{Kind: "upload_cancelled", Data: map[string]any{"ticket": up.ticket, "error": "write_failed"}})
 }
 
 // CancelUpload ends an upload, from the host or the guest: the incomplete files are removed;
@@ -257,6 +323,7 @@ func (s *Session) CancelUpload(ticket string) error {
 	if up == nil {
 		return fmt.Errorf("webshare: no upload %q", ticket)
 	}
+	up.interrupt() // a chunk that stops coming holds mu: its read ends first (H-8)
 	up.mu.Lock()
 	defer up.mu.Unlock()
 	if up.state != upPending && up.state != upAccepted {
@@ -339,15 +406,35 @@ func (s *Session) handleChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f := up.files[index]
-	if f.f == nil || offset != f.received {
+	if f.final != "" || offset != f.received {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset", "received": f.received})
 		return
 	}
+	if err := s.openPart(f); err != nil {
+		s.fail(up, false)
+		writeError(w, http.StatusInternalServerError, "write_failed")
+		return
+	}
+	defer func() { // closed between two chunks (H-11); complete closed it already
+		if f.f != nil {
+			_ = f.f.Close()
+			f.f = nil
+		}
+	}()
+	rc := http.NewResponseController(w)
+	up.reading(func() { _ = rc.SetReadDeadline(time.Now()) })
+	defer up.reading(nil)
 	// Never past the size announced: one byte more read says the chunk is too big.
 	body := http.MaxBytesReader(w, r.Body, MaxChunk)
 	// Counted as it is written, the host's bar moving during a chunk, not once per chunk (real
 	// test of 10 November 2026: an 8 MiB chunk took seconds on a slow network).
-	_, err = io.Copy(&counting{s: s, up: up, f: f}, io.LimitReader(body, f.Size-f.received+1))
+	cw := &counting{s: s, up: up, f: f}
+	_, err = io.Copy(cw, io.LimitReader(body, f.Size-f.received+1))
+	if cw.werr != nil { // the disk's, not the guest's: sending again would not help
+		s.fail(up, false)
+		writeError(w, http.StatusInternalServerError, "write_failed")
+		return
+	}
 	if f.received > f.Size {
 		s.drop(up)
 		up.state = upCancelled
@@ -369,6 +456,7 @@ func (s *Session) handleChunk(w http.ResponseWriter, r *http.Request) {
 	s.progress(up)
 	if f.received == f.Size {
 		if err := s.complete(up, index); err != nil {
+			s.fail(up, false)
 			writeError(w, http.StatusInternalServerError, "write_failed")
 			return
 		}
