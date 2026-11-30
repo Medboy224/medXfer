@@ -40,7 +40,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-13** Lecteur d'événements arrêté par un nom de fichier | `first.contains('"core_stopped"')` sur le JSON brut (`app/lib/core/ffi_core.dart:155`, `:160`) : un fichier nommé `core_stopped` arrête le lecteur, et l'interface ne reçoit plus rien. Un pair appairé ou un invité Web Share suffit. | ✅ | F1 |
 | **H-16 / CR-03** Sauvegarde Android des clés | `allowBackup` absent (`app/android/app/src/main/AndroidManifest.xml:46`). `identity.key` et `trusted.json` sont dans `filesDir` (`MainActivity.kt:76`), que la sauvegarde automatique prend : une restauration redonne l'ancienne identité, contre `ID-06`. | ✅ | N1 |
 | **H-17** Localisation refusée sans boîte de dialogue sous Android 12 et 12L | Seul `ACCESS_FINE_LOCATION` est déclaré (`AndroidManifest.xml:19`). D'après la documentation Android, à partir de la cible 31, une demande de la seule localisation précise est ignorée. Aucun appareil d'essai n'est en API 31-32. | ✅ manifeste, 🔎 sur un appareil | N1 |
-| **H-7 / CR-06** Message d'une session remplacée appliqué à la nouvelle | `handleSessionMessage(msg)` ne reçoit pas la session d'origine (`pkg/api/server.go:726`) et agit sur `s.activeSession` (`:740`, `:760`) | ✅ | A |
+| **H-7 / CR-06** Message d'une session remplacée appliqué à la nouvelle | `handleSessionMessage(msg)` ne reçoit pas la session d'origine (`pkg/api/server.go:726`) et agit sur `s.activeSession` (`:740`, `:760`) ; reproduit : le `disconnect` de l'ancienne session fermait la nouvelle | ✅ reproduit (lot A) | A |
 | **H-4** Blocage de `serveConn` après une écriture ratée | `for range ready {}` ne rend pas les tampons à `free` (`pkg/transfer/sender.go:232-233`) ; la goroutine de préparation reste bloquée sur `<-free` (`:209`) | ✅ | T |
 | **H-8** Arrêt du Web Share bloqué par un envoi lent | `up.mu` est tenu pendant `io.Copy` du corps (`pkg/webshare/uploads.go:331-350`), sans délai de lecture du corps (`session.go:188-190`) ; `end()` appelle `dropUploads()` avant d'arrêter le serveur (`session.go:262`) | ✅ | W |
 | **H-11** Tous les `.part` ouverts à l'acceptation d'un envoi Web Share | `Answer` ouvre un fichier par élément, jusqu'à 1 000 (`pkg/webshare/uploads.go:230-237`, `:27`) | ✅ | W |
@@ -87,7 +87,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 | M-8, M-9, M-11 : moteur de transfert. Reproduits dans le lot T ; pour M-9, la connexion acceptée pendant l'arrêt, l'attente de `hashAhead` et de `reportProgress` restant préventive | T |
 | M-10, M-12, M-13 : stockage | S |
 | M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte) | D |
-| M-15 : API, banc réseau, `xfer share` | A |
+| M-15 : API, banc réseau, `xfer share`. ✏️ Les six points de `pkg/api` sont reproduits et corrigés (lot A) ; le banc réseau et `xfer share` suivent dans #401 | A |
 | M-16 : BLE natif | V (Windows), N2 (Android) |
 | M-17 : service de premier plan | N1 |
 | M-18 à M-20 : Android et Linux, divers | N2 |
