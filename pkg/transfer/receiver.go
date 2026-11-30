@@ -111,6 +111,10 @@ type Receiver struct {
 	// SenderKey is the sender's key, part of the resume key of every file (D2): a partial file
 	// is resumed only for the same sender, path, size and date.
 	SenderKey identity.Fingerprint
+	// Device is this device: the resume keys are keyed with its local secret (ID-07), so that a
+	// sender cannot make a file of its own read as a partial file of this transfer (CR-05). Run
+	// and CheckSpace need it, unless the chunks go to SinkNull.
+	Device *identity.Identity
 	// VerifyFull checks every chunk of a partial file on resume, not only the last 8 (STO-06).
 	VerifyFull bool
 	// Join secures each data connection and names the transfer (JoinFunc).
@@ -206,6 +210,9 @@ func (r *Receiver) Run(ctx context.Context, addr string, offer protocol.Offer) (
 	run.workers = workers
 	run.stages, _ = r.Events.(StageEvents)
 	if r.Sink != SinkNull { // every file operation goes through the destination's root (STO-13)
+		if run.localKey == nil {
+			return nil, errNoDevice
+		}
 		if err := os.MkdirAll(r.OutDir, 0o755); err != nil {
 			return nil, err
 		}
@@ -325,6 +332,7 @@ type run struct {
 	strip    string
 	rootDir  string
 	rootKey  store.Key
+	localKey []byte // Device's key of the resume keys
 	markOnce sync.Once
 	markErr  error
 
@@ -368,7 +376,7 @@ func (ru *run) planRoot(offer protocol.Offer) {
 	} else {
 		ru.rootBase = rootName(offer.Root)
 	}
-	ru.rootKey = store.RootKey(ru.r.SenderKey, ru.rootBase, len(items), offer.TotalBytes)
+	ru.rootKey = store.RootKey(ru.localKey, ru.r.SenderKey, ru.rootBase, len(items), offer.TotalBytes)
 }
 
 // findRoot plans and resolves the transfer's root folder, without writing anything. A single
@@ -446,7 +454,7 @@ func (ru *run) chunkWait(start time.Time, inNet time.Duration, bytes int64) {
 func (ru *run) params(st *item, overwrite bool) store.Params {
 	r := ru.r
 	p := store.Params{
-		Key:  store.ResumeKey(r.SenderKey, st.it.Path, st.it.Size, st.it.MTime),
+		Key:  store.ResumeKey(ru.localKey, r.SenderKey, st.it.Path, st.it.Size, st.it.MTime),
 		Size: st.it.Size, ChunkSize: ru.chunks,
 		VerifyFull: r.VerifyFull, NoSync: r.NoSync, Overwrite: overwrite,
 		Owned: ru.inRoot, // the root folder is this transfer's only (STO-10)
@@ -504,12 +512,18 @@ func newRun(r *Receiver, offer protocol.Offer) *run {
 	return ru
 }
 
+// localKeyLabel names the key of the resume keys among the keys of the local secret.
+const localKeyLabel = "medXfer-store-v1"
+
+// errNoDevice: a receiver that writes needs its Device.
+var errNoDevice = errors.New("transfer: no device identity to key the resume keys with")
+
 // newPlan is the run of offer without its chunks' state, 33 bytes a chunk: enough to find
 // where its items go before the offer is accepted (CheckSpace), so that an offer nobody
 // accepted takes no memory in proportion to the sizes it announces (STO-08, #368).
 func newPlan(r *Receiver, offer protocol.Offer) *run {
 	ru := &run{r: r, offer: offer, start: time.Now(), speed: newSpeedMeter(), chunks: offer.ChunkSize, active: map[int]struct{}{},
-		live: map[net.Conn]struct{}{}}
+		live: map[net.Conn]struct{}{}, localKey: r.Device.LocalKey(localKeyLabel)}
 	ru.items = make([]*item, len(offer.Items))
 	for i, it := range offer.Items {
 		ru.items[i] = &item{it: it, total: protocol.Chunks(it.Size, offer.ChunkSize), attempts: map[uint32]int{}}

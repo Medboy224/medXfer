@@ -635,7 +635,9 @@ func handleNode() error {
 					printPrompt()
 					continue
 				}
-				if err := checkSpace(recvDir, offer, sessionPeer(activeSession)); err != nil {
+				// Every data connection is pinned to the session's peer and joins its transfer (CHAN-06).
+				cfg := securechan.Config{Identity: localID, Expected: sessionPeer(activeSession)}
+				if err := checkSpace(recvDir, offer, cfg); err != nil {
 					fmt.Printf("[-] Cannot receive into %s: %v.\n", recvDir, err)
 					activeSession.Send(session.Message{Type: "reject", TransferID: offer.TransferID, Code: "no_space", Error: err.Error()})
 					printPrompt()
@@ -648,8 +650,6 @@ func handleNode() error {
 				ctx, transferCancel = context.WithCancel(context.Background())
 				addr := net.JoinHostPort(activeSession.RemoteIP(), strconv.Itoa(m.DataPort))
 				fmt.Printf("[*] Connecting to sender at %s...\n", addr) // up to ~45 s when a firewall drops it (#133)
-				// Every data connection is pinned to the session's peer and joins its transfer (CHAN-06).
-				cfg := securechan.Config{Identity: localID, Expected: sessionPeer(activeSession)}
 				go func(ctx context.Context, s *session.Channel) {
 					defer printPrompt()
 					if receiveOffer(ctx, addr, recvDir, 0, offer, cfg, tid) == nil { // 0: the receiver chooses
@@ -1548,7 +1548,7 @@ func receiveAccepted(r pairing.Result, host, keyNote string, opts recvSettings) 
 	printIncoming(offer, r.Name, targetAddr)
 	fmt.Printf(" Key    : %s (%s)\n", r.Fingerprint.Short(), keyNote)
 	fmt.Println("--------------------------------------------------")
-	if err := checkSpace(opts.outDir, offer, r.Fingerprint); err != nil {
+	if err := checkSpace(opts.outDir, offer, cfg); err != nil {
 		return fail("[-] Cannot receive into %s: %v.\n", opts.outDir, err)
 	}
 	if !acceptOffer(opts.autoAccept) {
@@ -1614,7 +1614,7 @@ func pullOffer(targetAddr, outDir string, workers int, offer protocol.Offer, cfg
 // it (bible §8.3). It returns nil only when every item was received.
 func receiveOffer(ctx context.Context, targetAddr, outDir string, workers int, offer protocol.Offer, cfg securechan.Config, base transfer.ID) error {
 	rx := transfer.NewReceiver(outDir, transfer.JoinFunc(cfg, base))
-	rx.SenderKey = cfg.Expected // part of each file's resume key (D2)
+	rx.SenderKey, rx.Device = cfg.Expected, cfg.Identity // the resume keys (D2, ID-07)
 	rx.Workers = workers
 	events := newCLIEvents(false, nil, offer)
 	events.resume = rx.Resume

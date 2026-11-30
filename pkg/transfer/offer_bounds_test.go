@@ -18,7 +18,7 @@ func TestCheckSpaceTakesNoMemoryPerChunk(t *testing.T) {
 	size := int64(1<<22) * protocol.MinChunkSize
 	offer := protocol.Offer{TransferID: "t", ChunkSize: protocol.MinChunkSize, TotalBytes: size,
 		Items: []protocol.OfferItem{{Item: 0, Path: "big.bin", Size: size}}}
-	r := &Receiver{OutDir: t.TempDir()}
+	r := &Receiver{OutDir: t.TempDir(), Device: newID(t)}
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
@@ -40,7 +40,7 @@ func TestCheckSpaceDoesNotWrap(t *testing.T) {
 		offer.Items = append(offer.Items, protocol.OfferItem{Item: i, Path: fmt.Sprintf("f%05d", i), Size: per})
 		offer.TotalBytes += per
 	}
-	r := &Receiver{OutDir: filepath.Join(t.TempDir(), "absent")} // nothing there yet
+	r := &Receiver{OutDir: filepath.Join(t.TempDir(), "absent"), Device: newID(t)} // nothing there yet
 	s, err := r.CheckSpace(offer)
 	if err != nil {
 		t.Fatal(err)

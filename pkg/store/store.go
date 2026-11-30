@@ -5,6 +5,7 @@
 package store
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -45,24 +46,34 @@ var (
 	// ErrPathConflict: a component of the path exists with the wrong type (a file where a
 	// folder is needed), or leads outside the destination. Nothing is deleted (STO-11).
 	ErrPathConflict = errors.New("store: path conflict")
+	// ErrNameTooLong: the name leaves no room for the journal's suffix within the 255 bytes a
+	// file system takes (LIM-06, M-12).
+	ErrNameTooLong = errors.New("store: the name is too long to receive the file under")
 )
 
 // Key identifies what a partial file is a part of (bible §8.3): resume only what has the
 // same key.
 type Key [32]byte
 
-// ResumeKey is SHA-256(sender's key ‖ path ‖ size ‖ modification time) (bible §8.3, D2).
-func ResumeKey(sender [32]byte, path string, size, mtime int64) Key {
-	h := sha256.New()
-	h.Write([]byte("medxfer-v1-resume"))
+// ResumeKey is HMAC-SHA-256 under local of the sender's key, path, size and modification time
+// (bible §8.3, D2). local is this device's own key (ID-07): a sender knows the rest, and must
+// not make a file of its own read as a partial file of this transfer (CR-05, STO-09).
+func ResumeKey(local []byte, sender [32]byte, path string, size, mtime int64) Key {
+	return keyOf(local, "medxfer-v2-resume", sender, path, size, mtime)
+}
+
+// keyOf is HMAC-SHA-256(local, label ‖ sender ‖ len(name) ‖ name ‖ a ‖ b), in big endian.
+func keyOf(local []byte, label string, sender [32]byte, name string, a, b int64) Key {
+	h := hmac.New(sha256.New, local)
+	h.Write([]byte(label))
 	h.Write(sender[:])
 	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(path)))
+	binary.BigEndian.PutUint64(n[:], uint64(len(name)))
 	h.Write(n[:])
-	h.Write([]byte(path))
-	binary.BigEndian.PutUint64(n[:], uint64(size))
+	h.Write([]byte(name))
+	binary.BigEndian.PutUint64(n[:], uint64(a))
 	h.Write(n[:])
-	binary.BigEndian.PutUint64(n[:], uint64(mtime))
+	binary.BigEndian.PutUint64(n[:], uint64(b))
 	h.Write(n[:])
 	var k Key
 	copy(k[:], h.Sum(nil))
@@ -440,6 +451,9 @@ func (f *File) WriteChunk(i uint32, data []byte, sum [32]byte) error {
 	return nil
 }
 
+// beforeCommit runs in a background commit before it starts; tests hold the commit there.
+var beforeCommit = func() {}
+
 // CommitIfDue starts a commit once 64 MiB or 2 s are pending (STO-04), in the background:
 // the writers go on while the disk syncs. Run in the writer, the commit made receiving and
 // syncing take turns: on a hard disk the transfer got 40 MB/s where the disk writes 64 (the
@@ -483,6 +497,7 @@ func (f *File) CommitIfDue() error {
 	f.bg = done
 	f.mu.Unlock()
 	go func() {
+		beforeCommit()
 		err := f.Commit()
 		f.mu.Lock()
 		if err != nil && f.bgErr == nil {
@@ -734,6 +749,7 @@ func syncDir(root *os.Root, dir string) {
 // checked (STO-09). The receiver starts the file over (a digest that did not match).
 func (f *File) Discard() error {
 	f.markClosed()
+	_ = f.Settle() // a commit in the background could make the journal once it is removed (H-6)
 	f.closeFiles()
 	err := f.root.Remove(f.osName(PartSuffix))
 	if f.journal != nil {

@@ -50,6 +50,9 @@ func (r *Receiver) CheckSpace(offer protocol.Offer) (Space, error) {
 	if r.Sink == SinkNull {
 		return Space{Free: -1}, nil
 	}
+	if r.Device.LocalKey(localKeyLabel) == nil {
+		return Space{}, errNoDevice
+	}
 	left := r.left(offer)
 	s := Space{Free: -1}
 	if margin := max(offer.TotalBytes/100, spaceMargin); left > 0 {

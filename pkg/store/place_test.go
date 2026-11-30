@@ -169,7 +169,8 @@ func TestFinalizeSyncFailureKeepsState(t *testing.T) {
 // over ("overwrite" too); "skip" refuses; a folder whose marker holds the key is resumed.
 func TestResolveRoot(t *testing.T) {
 	root, dir := openRoot(t)
-	key := RootKey([32]byte{1}, "Photos", 3, 100)
+	local := []byte("this device's local key")
+	key := RootKey(local, [32]byte{1}, "Photos", 3, 100)
 	if got, _ := ResolveRoot(root, "Photos", key, PolicyAutoRename); got != (RootPlace{Name: "Photos"}) {
 		t.Fatalf("free: %+v", got)
 	}
@@ -188,7 +189,7 @@ func TestResolveRoot(t *testing.T) {
 	if got, _ := ResolveRoot(root, "Photos", key, PolicyAutoRename); got != (RootPlace{Name: "Photos (1)", Resume: true}) {
 		t.Fatalf("own root: %+v", got)
 	}
-	other := RootKey([32]byte{2}, "Photos", 3, 100)
+	other := RootKey(local, [32]byte{2}, "Photos", 3, 100)
 	if got, _ := ResolveRoot(root, "Photos", other, PolicyAutoRename); got.Name != "Photos (2)" || got.Resume {
 		t.Fatalf("another transfer's root: %+v", got)
 	}
@@ -198,8 +199,11 @@ func TestResolveRoot(t *testing.T) {
 	if err := UnmarkRoot(root, "Photos (1)", key); err != nil || exists(dir, "Photos (1)/"+MarkerName) {
 		t.Fatalf("own marker not removed: %v", err)
 	}
-	if got := RootKey([32]byte{1}, "Photos", 4, 100); got == key {
+	if got := RootKey(local, [32]byte{1}, "Photos", 4, 100); got == key {
 		t.Fatal("another number of items gives the same root key")
+	}
+	if got := RootKey([]byte("another device's"), [32]byte{1}, "Photos", 3, 100); got == key {
+		t.Fatal("another local key gives the same root key (ID-07)")
 	}
 }
 
@@ -234,5 +238,49 @@ func TestMarkRootIsAtomic(t *testing.T) {
 	pl, err := ResolveRoot(root, "Photos", key, PolicyAutoRename)
 	if err != nil || pl.Name != "Photos" || !pl.Resume {
 		t.Fatalf("ResolveRoot = %+v, %v; want Photos, resumed", pl, err)
+	}
+}
+
+// M-12 (audit of 29 November): a name passes SafeRelPath up to 255 bytes, and the journal adds
+// ".part.state" to it. A name without room for it, "name (1)" included, is refused by Resolve,
+// before anything is written, not by the file system during the transfer.
+func TestResolveRefusesANameWithoutRoomForTheJournal(t *testing.T) {
+	root, dir := openRoot(t)
+	longest := strings.Repeat("a", 255-len(JournalSuffix))
+	pl, err := Resolve(root, "d/"+longest, params(10), PolicyAutoRename)
+	if err != nil {
+		t.Fatalf("a name of %d bytes: %v", len(longest), err)
+	}
+	f, err := Open(root, pl.Name, params(10))
+	if err != nil {
+		t.Fatalf("the longest name does not open: %v", err)
+	}
+	f.Close()
+	if _, err := Resolve(root, "d/"+longest+"a", params(10), PolicyAutoRename); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("a name of %d bytes: %v; want ErrNameTooLong", len(longest)+1, err)
+	}
+	write(t, dir, "e/"+longest, "the user's")
+	if _, err := Resolve(root, "e/"+longest, params(10), PolicyAutoRename); !errors.Is(err, ErrNameTooLong) {
+		t.Fatalf("taken, its next name is too long: %v; want ErrNameTooLong", err)
+	}
+}
+
+// M-10 (audit of 29 November): a folder that took the root's name since ResolveRoot, even
+// empty, is not replaced by the transfer's, which rename(2) would do: os.Root.Rename refuses a
+// folder at the new name (EEXIST), as os.Rename does. MarkRoot fails, the user's folder stays
+// as it was, and the temporary folder goes (STO-09, STO-11).
+func TestMarkRootDoesNotReplaceAFolder(t *testing.T) {
+	root, dir := openRoot(t)
+	if err := os.Mkdir(filepath.Join(dir, "Photos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkRoot(root, "Photos", Key{7}); !errors.Is(err, ErrPathConflict) {
+		t.Fatalf("MarkRoot = %v, want ErrPathConflict", err)
+	}
+	if hasMarker(root, "Photos", Key{7}) {
+		t.Fatal("the user's folder was replaced by the transfer's")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 || entries[0].Name() != "Photos" {
+		t.Fatalf("destination holds %v; want the user's folder only", entries)
 	}
 }

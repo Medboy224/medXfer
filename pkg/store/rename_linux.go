@@ -18,12 +18,15 @@ var renameNoReplace = func(root *os.Root, from, to string) error {
 	}
 	defer d.Close()
 	fd := int(d.Fd())
-	err = unix.Renameat2(fd, filepath.Base(from), fd, filepath.Base(to), unix.RENAME_NOREPLACE)
+	err = renameat2(fd, filepath.Base(from), fd, filepath.Base(to), unix.RENAME_NOREPLACE)
 	switch {
 	case errors.Is(err, unix.EEXIST):
 		return ErrExists
-	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS):
+	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.EOPNOTSUPP): // M-13
 		return errNoReplace
 	}
 	return err
 }
+
+// renameat2 is unix.Renameat2; tests replace it with a file system's answers.
+var renameat2 = unix.Renameat2

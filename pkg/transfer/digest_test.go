@@ -149,6 +149,20 @@ func TestDigestMismatchTwiceFails(t *testing.T) {
 	offer, _, contents := tree(t, []int{3 * testChunk})
 	p := newOfferPair(t)
 	offer.TransferID = p.id.String()
+	digests := serveWrongDigest(t, p, offer, contents)
+	res := runOffer(t, p.receiver(t.TempDir()), p.addr, offer)
+	if res[0].State != ItemFailed || res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "digest") {
+		t.Fatalf("result %+v, want failed on the digest", res[0])
+	}
+	if n := digests.Load(); n != 2 {
+		t.Fatalf("%d digests asked; want 2 (the file starts over once)", n)
+	}
+}
+
+// serveWrongDigest serves offer on p with the right chunks and a digest that never matches;
+// it counts the digests asked.
+func serveWrongDigest(t *testing.T, p *offerPair, offer protocol.Offer, contents [][]byte) *atomic.Int32 {
+	t.Helper()
 	var digests atomic.Int32
 	go func() {
 		for {
@@ -187,11 +201,5 @@ func TestDigestMismatchTwiceFails(t *testing.T) {
 		}
 	}()
 	t.Cleanup(func() { p.tl.Close() })
-	res := runOffer(t, p.receiver(t.TempDir()), p.addr, offer)
-	if res[0].State != ItemFailed || res[0].Err == nil || !strings.Contains(res[0].Err.Error(), "digest") {
-		t.Fatalf("result %+v, want failed on the digest", res[0])
-	}
-	if n := digests.Load(); n != 2 {
-		t.Fatalf("%d digests asked; want 2 (the file starts over once)", n)
-	}
+	return &digests
 }

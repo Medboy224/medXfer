@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Medboy224/medXfer/pkg/engine"
+	"github.com/Medboy224/medXfer/pkg/identity"
 	"github.com/Medboy224/medXfer/pkg/protocol"
 	"github.com/Medboy224/medXfer/pkg/transfer"
 )
@@ -161,6 +162,9 @@ func TestEngineReportsFullDisk(t *testing.T) {
 	rctx, rcancel := context.WithCancel(ctx)
 	defer rcancel()
 	r := transfer.NewReceiver(t.TempDir(), plain)
+	if r.Device, err = identity.LoadOrCreate(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	ev := &diskFull{cancel: rcancel, reported: make(chan error, 1)}
 	r.Events = ev
 	results, err := r.Run(rctx, ln.Addr().String(), offer)

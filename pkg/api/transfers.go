@@ -355,7 +355,8 @@ func (s *DaemonServer) takeOffer(msg session.Message) {
 // spaceFor says whether offer fits in saveDir, before it is accepted (STO-07, D9).
 func (s *DaemonServer) spaceFor(offer protocol.Offer, saveDir string, policy store.Policy) transfer.Space {
 	rx := transfer.NewReceiver(saveDir, nil)
-	rx.SenderKey = s.streamChanConfig().Expected // what a resume finds is not needed again
+	cfg := s.streamChanConfig()
+	rx.SenderKey, rx.Device = cfg.Expected, cfg.Identity // what a resume finds is not needed again
 	rx.Policy = policy
 	space, err := rx.CheckSpace(offer)
 	if err != nil {
@@ -389,7 +390,7 @@ func (s *DaemonServer) receive(sess *session.Channel, m *session.Message, saveDi
 	}
 	cfg := s.streamChanConfig()
 	rx := transfer.NewReceiver(saveDir, transfer.JoinFunc(cfg, tid))
-	rx.SenderKey = cfg.Expected // part of each file's resume key (D2)
+	rx.SenderKey, rx.Device = cfg.Expected, cfg.Identity // the resume keys (D2, ID-07)
 	rx.Policy = policy
 	ev := newDaemonEvents(s, offer, false, nil)
 	rx.Events = ev

@@ -87,6 +87,7 @@ func (p *offerPair) serve(t *testing.T, offer protocol.Offer, paths []string) *S
 func (p *offerPair) receiver(out string) *Receiver {
 	r := NewReceiver(out, JoinFunc(securechan.Config{Identity: p.peer, Expected: p.device.Fingerprint}, p.id))
 	r.SenderKey = p.device.Fingerprint // part of the resume key (D2)
+	r.Device = p.peer                  // its local secret keys the resume keys (ID-07)
 	return r
 }
 
