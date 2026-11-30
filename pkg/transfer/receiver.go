@@ -428,6 +428,9 @@ var hashDelay time.Duration
 // decryption, to make StageTLS the limiting stage (DEV-04).
 var decryptDelay time.Duration
 
+// chunkWritten runs once a written chunk's item lock is released; tests hold a worker there.
+var chunkWritten = func() {}
+
 // stage reports the time a stage took since start, if someone measures (DEV-03).
 func (ru *run) stage(name string, parallel int, start time.Time, bytes int64) {
 	if ru.stages != nil {
@@ -687,9 +690,10 @@ func (ru *run) prepare(t task) bool {
 	}
 	// An empty item is requested too: the sender's answer confirms it before it is made (#75).
 	onDisk := st.total > 0 && st.f != nil && st.f.Has(t.index)
+	last := onDisk && ru.countChunk(st) // under the item's lock, as in write (M-8)
 	st.mu.Unlock()
 	if onDisk {
-		if ru.countChunk(st) {
+		if last {
 			ru.complete(t.item)
 		}
 		return true
@@ -833,8 +837,12 @@ func (ru *run) write(t task, data []byte, sum [32]byte) error {
 	if t.index < st.total {
 		st.hashes[t.index], st.fresh[t.index] = sum, true
 	}
+	// Counted under the item's lock: diskFull, which sets the item aside and counts it anew,
+	// waits for it, and a chunk of the old generation never counts in the new one (M-8).
+	last := ru.countChunk(st)
 	st.mu.RUnlock()
-	if ru.countChunk(st) {
+	chunkWritten()
+	if last {
 		ru.complete(t.item)
 	}
 	return nil
