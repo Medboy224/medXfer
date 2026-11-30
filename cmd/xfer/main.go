@@ -3,11 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -1664,24 +1662,18 @@ func unreachableSender(addr string) string {
 		"    TCP port %s in (see the guide, section 9). Then send again.\n", addr, port)
 }
 
+// discoveryPort is the port fetchPeer asks; tests aim at their own.
+var discoveryPort = discovery.DiscoveryPort
+
 // fetchPeer asks the device at hostIP whether it is sending. Its answer only says that a
 // transfer is waiting and where to pair for it (DISC-06).
 func fetchPeer(hostIP string) *discovery.Peer {
-	conn, err := net.DialTimeout("tcp4", net.JoinHostPort(hostIP, strconv.Itoa(int(discovery.DiscoveryPort))), 800*time.Millisecond)
+	p, err := discovery.QueryPeer(context.Background(), net.JoinHostPort(hostIP, strconv.Itoa(discoveryPort)))
 	if err != nil {
 		fmt.Printf("[-] No medXfer device answers at %s: %v\n", hostIP, err)
 		return nil
 	}
-	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
-	data, err := io.ReadAll(conn)
-	var p discovery.Peer
-	if err != nil || json.Unmarshal(data, &p) != nil {
-		fmt.Printf("[-] No medXfer device answers at %s.\n", hostIP)
-		return nil
-	}
-	p.HostIP = hostIP
-	return &p
+	return p
 }
 
 // discoverPeers finds the devices that announce themselves; tests replace it.

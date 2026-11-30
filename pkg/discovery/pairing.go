@@ -203,32 +203,19 @@ func ResolvePairingCode(ctx context.Context, code string, timeout time.Duration)
 
 	// A) Passive UDP/Multicast Listener
 	go func() {
-		lAddr := net.UDPAddr{Port: DiscoveryPort, IP: net.IPv4zero}
-		conn, err := net.ListenUDP("udp4", &lAddr)
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: DiscoveryPort, IP: net.IPv4zero})
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-
-		go func() {
-			<-ctxTimeout.Done()
-			_ = conn.Close()
-		}()
-
-		buf := make([]byte, 2048)
-		for {
-			n, srcAddr, err := conn.ReadFromUDP(buf)
-			if err != nil {
-				break
+		heardCodes(ctxTimeout, conn, func(ip string) {
+			if IsLocalNetworkIP(ip) {
+				return
 			}
-			if targetIP, ok := codeProbeTarget(buf[:n], srcAddr); ok && !IsLocalNetworkIP(targetIP) {
-				go func(ip string) {
-					if probed := probePeerForCode(ctxTimeout, ip, normalized, 250*time.Millisecond); probed != nil {
-						foundPeer(probed)
-					}
-				}(targetIP)
+			if probed := probePeerForCode(ctxTimeout, ip, normalized, 250*time.Millisecond); probed != nil {
+				foundPeer(probed)
 			}
-		}
+		})
 	}()
 
 	// B) Concurrently sweep all subnet targets
@@ -293,6 +280,40 @@ func codeProbeTarget(packet []byte, src *net.UDPAddr) (string, bool) {
 	return src.IP.To4().String(), true
 }
 
+// maxCodeProbes bounds the probes the beacons heard start at once.
+const maxCodeProbes = 16
+
+// heardCodes probes, for a pairing code, the devices whose beacons conn hears, until ctx ends:
+// each address once, maxCodeProbes at once, maxSightings addresses at most. A flood of beacons
+// starts no more (M-14); a beacon heard while all probes run is heard again 2 s later.
+func heardCodes(ctx context.Context, conn *net.UDPConn, probe func(ip string)) {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	tried := map[string]bool{}
+	slots := make(chan struct{}, maxCodeProbes)
+	buf := make([]byte, 2048)
+	for {
+		n, src, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		ip, ok := codeProbeTarget(buf[:n], src)
+		if !ok || tried[ip] || len(tried) >= maxSightings {
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			continue
+		}
+		tried[ip] = true
+		go func() {
+			defer func() { <-slots }()
+			probe(ip)
+		}()
+	}
+}
+
 // probePeerForCode connects to `ip:DiscoveryPort` via TCP and verifies pairing code
 func probePeerForCode(ctx context.Context, ip, expectedCode string, timeout time.Duration) *Peer {
 	d := netbind.Dialer(timeout)
@@ -315,18 +336,17 @@ func probePeerForCode(ctx context.Context, ip, expectedCode string, timeout time
 		return nil
 	}
 
-	var p Peer
-	if err := json.Unmarshal(respBytes, &p); err == nil && p.Version == AppVersion {
-		normCode, _ := NormalizePairingCode(p.PairingCode)
-		if normCode == expectedCode { // the device echoes its code only when it matches
-			p.HostIP = ip
-			if p.PairingCode == "" {
-				p.PairingCode = expectedCode
-			}
-			return &p
-		}
+	p, ok := peerOfAnswer(respBytes, ip)
+	if !ok {
+		return nil
 	}
-	return nil
+	if normCode, _ := NormalizePairingCode(p.PairingCode); normCode != expectedCode {
+		return nil // the device echoes its code only when it matches
+	}
+	if p.PairingCode == "" {
+		p.PairingCode = expectedCode
+	}
+	return &p
 }
 
 // QueryPeerWithCode queries a specific host IP with a pairing code to authenticate and unmask peer details

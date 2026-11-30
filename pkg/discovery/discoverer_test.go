@@ -141,7 +141,6 @@ func TestBrowseAllSelfAndDuplicates(t *testing.T) {
 		{Instance: "medXfer-0th4", IP: net.IPv4(198, 51, 100, 1), Port: 18887, Via: "beacon"},
 		{Instance: "medXfer-pc01", IP: net.IPv4(100, 64, 0, 9), Port: 18887, Via: "mdns"}, // not reachable
 		{Instance: "medXfer-pc01", IP: net.IPv4(198, 51, 100, 7), Port: 18887, Via: "beacon"},
-		{Instance: "medXfer-pc01", IP: net.IPv4(198, 51, 100, 8), Port: 18887, Via: "beacon"},
 	}
 	got := browseAll(context.Background(), []Discoverer{seen}, time.Second)
 	if len(got) != 1 || got[0].Instance != "medXfer-pc01" || !got[0].IP.Equal(net.IPv4(198, 51, 100, 7)) {

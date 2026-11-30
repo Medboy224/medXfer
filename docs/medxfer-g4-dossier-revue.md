@@ -294,7 +294,7 @@ Une revue cryptographique interne au projet a répondu aux 17 premières questio
 | 2 | Confirmé : un essai par connexion | — |
 | 3 | Le temps de réponse révélait l'état du compteur, jamais le PIN | Corrigé sur TLS et sur BLE (#283) |
 | 4 | Acceptable pour des secrets éphémères | — |
-| 5 | Correct ; enlever aussi les caractères de contrôle des noms qu'affiche la ligne de commande | Hors du périmètre de la revue : les noms de la découverte, #389 |
+| 5 | Correct ; enlever aussi les caractères de contrôle des noms qu'affiche la ligne de commande | Fait (lot D de l'audit, #389) : un nom de la découverte n'est retenu que s'il a la forme d'une étiquette DNS, et le nom du pair est nettoyé là où `pkg/pairing` le lit (bible `DISC-07`) |
 | 6 | Saturation possible par des connexions qui attendent la saisie d'un PIN | Attentes plafonnées à 2 (#283) |
 | 7 | Acceptable | — |
 | 8 | Acceptable ; à remplacer si une implémentation maintenue apparaît | — |

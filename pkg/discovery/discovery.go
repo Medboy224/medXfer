@@ -311,6 +311,44 @@ func readProbe(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
+// errNotMedXfer: what answered on the discovery port is no medXfer device of this version.
+var errNotMedXfer = errors.New("discovery: not a medXfer answer")
+
+// peerOfAnswer reads a device's answer to a probe of ip: a Peer of this version, whose instance
+// name and port are valid (M-5, M-14), its tags checked, at ip.
+func peerOfAnswer(data []byte, ip string) (Peer, bool) {
+	var p Peer
+	if json.Unmarshal(data, &p) != nil || p.Version != AppVersion || !validInstance(p.DeviceName) || p.Port < 0 || p.Port > 65535 {
+		return Peer{}, false
+	}
+	p.HostIP, p.Tags = ip, cleanTags(p.Tags)
+	return p, true
+}
+
+// QueryPeer asks the device at addr, its discovery port, whether it is sending and where to
+// pair for it: a sweep's probe of one address, bounded and checked alike (H-12).
+func QueryPeer(ctx context.Context, addr string) (*Peer, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := netbind.Dialer(800*time.Millisecond).DialContext(ctx, "tcp4", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+	data, err := readProbe(conn)
+	if err != nil {
+		return nil, err
+	}
+	p, ok := peerOfAnswer(data, host)
+	if !ok {
+		return nil, errNotMedXfer
+	}
+	return &p, nil
+}
+
 // answerProbe answers one probe and closes its connection.
 func (s *DiscoveryServer) answerProbe(c net.Conn) {
 	defer c.Close()
@@ -376,9 +414,10 @@ func DiscoverPeers(timeout time.Duration) ([]Peer, error) {
 	return sweepPeers(), nil
 }
 
-// sweepPeers probes the discovery port of every address of the active subnets (DISC-09).
+// sweepPeers probes the discovery port of every address of the active subnets (DISC-09). The
+// answers make devices as a browse's sightings do (group).
 func sweepPeers() []Peer {
-	discovered := make(map[string]Peer)
+	var found []Found
 	var mu sync.Mutex
 
 	// STEP 2: Fallback Bounded TCP Sweep (For AP-isolated hotspots / blocked UDP)
@@ -403,16 +442,9 @@ func sweepPeers() []Peer {
 			return
 		}
 
-		var p Peer
-		if err := json.Unmarshal(respBytes, &p); err == nil && p.Version == AppVersion && !isOwnName(p.DeviceName) {
-			p.HostIP = ip // Probed address is guaranteed routable
-			p.Tags = cleanTags(p.Tags)
-			key := p.DeviceName // one entry per device, even with several addresses (#132)
-			if key == "" {
-				key = fmt.Sprintf("%s:%d", p.HostIP, p.Port)
-			}
+		if p, ok := peerOfAnswer(respBytes, ip); ok { // the probed address: routable
 			mu.Lock()
-			discovered[key] = p
+			found = append(found, Found{Instance: p.DeviceName, IP: net.ParseIP(ip).To4(), Port: p.Port, Role: p.Role, Via: "sweep", Tags: p.Tags})
 			mu.Unlock()
 		}
 	}
@@ -432,12 +464,8 @@ func sweepPeers() []Peer {
 	wg.Wait()
 
 	var results []Peer
-	mu.Lock()
-	for _, p := range discovered {
-		if !IsLocalNetworkIP(p.HostIP) {
-			results = append(results, p)
-		}
+	for _, f := range group(found) {
+		results = append(results, peerOf(f))
 	}
-	mu.Unlock()
 	return results
 }

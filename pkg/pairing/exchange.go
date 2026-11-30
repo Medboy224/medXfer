@@ -229,7 +229,7 @@ func serveOne(ctx context.Context, raw net.Conn, inv *Invitation, o Options, gat
 	ch := session.NewChannel(conn)
 	defer ch.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(replyTimeout))
-	msg, err := ch.Read()
+	msg, err := readPeer(ch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -355,7 +355,7 @@ func respondPIN(ch *session.Channel, conn *securechan.Conn, msg session.Message,
 		return session.Message{}, err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(replyTimeout))
-	m, err := ch.Read()
+	m, err := readPeer(ch)
 	if err != nil {
 		return session.Message{}, err
 	}
@@ -414,7 +414,7 @@ func initiatePIN(ch *session.Channel, conn *securechan.Conn, pin string, self id
 		return err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(replyTimeout))
-	reply, err := ch.Read()
+	reply, err := readPeer(ch)
 	if err != nil {
 		return err
 	}
@@ -495,7 +495,7 @@ func dial(ctx context.Context, addr string, cfg securechan.Config) (*securechan.
 // mutual trust, the negotiation runs on the same connection.
 func awaitAccept(ctx context.Context, ch *session.Channel, conn *securechan.Conn, fp identity.Fingerprint, host string, wait time.Duration, o Options) (Result, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
-	resp, err := ch.Read()
+	resp, err := readPeer(ch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -540,7 +540,7 @@ func negotiate(ctx context.Context, ch *session.Channel, conn *securechan.Conn, 
 	}
 	established := false
 	for {
-		m, err := ch.Read()
+		m, err := readPeer(ch)
 		if err != nil || !IsTrustMessage(m.Type) {
 			return established
 		}

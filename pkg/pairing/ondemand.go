@@ -196,7 +196,7 @@ func answerPINWanted(ch *session.Channel, conn *securechan.Conn, get func() (*PI
 	// handshake would cut the connection meanwhile.
 	conn.AwaitPerson(typingTime)
 	_ = conn.SetDeadline(time.Now().Add(typingTime))
-	m, err := ch.Read()
+	m, err := readPeer(ch)
 	if err != nil {
 		return session.Message{}, fmt.Errorf("%w: %v", ErrNoPINTyped, err)
 	}
@@ -213,7 +213,7 @@ func RequestPIN(ch *session.Channel, conn *securechan.Conn) error {
 		return err
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(replyTimeout))
-	m, err := ch.Read()
+	m, err := readPeer(ch)
 	if err != nil {
 		return err
 	}

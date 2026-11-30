@@ -91,15 +91,15 @@ func (m mdnsDiscoverer) Browse(ctx context.Context, timeout time.Duration) ([]Fo
 	entries := make(chan *mdns.ServiceEntry, 64)
 	done := make(chan []Found, 1)
 	go func() {
-		var found []Found
+		var found sightings
 		for e := range entries {
 			role, tags, ok := parseTXT(e.InfoFields)
 			if !ok || e.AddrV4 == nil {
 				continue
 			}
-			found = append(found, Found{Instance: instanceOf(e.Name), IP: e.AddrV4, Port: e.Port, Role: role, Via: "mdns", Tags: tags})
+			found.add(Found{Instance: instanceOf(e.Name), IP: e.AddrV4, Port: e.Port, Role: role, Via: "mdns", Tags: tags})
 		}
-		done <- found
+		done <- found.list
 	}()
 	p := mdns.DefaultParams(Service)
 	p.Entries, p.Timeout, p.Interface, p.DisableIPv6, p.Logger = entries, timeout, m.iface, true, quiet

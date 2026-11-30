@@ -96,22 +96,22 @@ func (b beaconDiscoverer) Browse(ctx context.Context, timeout time.Duration) ([]
 	// A cancel ends the wait at once; the watch itself ends with Browse (§3.7, #156).
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 	defer stop()
-	var found []Found
+	found := sightings{perAddress: maxPerAddress}
 	buf := make([]byte, beaconReadSize)
 	for {
 		n, src, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
-				return found, nil
+				return found.list, nil
 			}
-			return found, err
+			return found.list, err
 		}
 		var m beaconMsg
 		if json.Unmarshal(buf[:n], &m) != nil || m.V != 1 || m.Port <= 0 || m.Port > 65535 || m.Name == "" {
 			continue // another app, or another version
 		}
-		found = append(found, Found{Instance: m.Name, IP: src.IP.To4(), Port: m.Port, Role: m.Role, Via: "beacon", Tags: cleanTags(m.Tags)})
+		found.add(Found{Instance: m.Name, IP: src.IP.To4(), Port: m.Port, Role: m.Role, Via: "beacon", Tags: cleanTags(m.Tags)})
 	}
 }
 
