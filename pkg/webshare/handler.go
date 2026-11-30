@@ -23,6 +23,10 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-sr
 // maxJSON bounds a request's JSON body (WEB-08).
 const maxJSON = 16 << 10
 
+// bodyWait bounds the reading of a JSON body: a body that stops coming holds its connection
+// that long at most (WEB-08, H-10; a parameter, rule R4).
+var bodyWait = 10 * time.Second
+
 func (s *Session) handler() http.Handler {
 	mux := http.NewServeMux()
 	page, _ := fs.Sub(assets, "assets")
@@ -169,6 +173,7 @@ func (s *Session) handleItem(w http.ResponseWriter, r *http.Request) {
 
 // decode reads a JSON body: 413 beyond limit (WEB-08), 400 when it is not JSON.
 func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyWait))
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
 	var tooBig *http.MaxBytesError
 	switch {

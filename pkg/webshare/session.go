@@ -193,7 +193,10 @@ func start(opts Options, now func() time.Time, failWait time.Duration) (*Session
 		// control, slower than one connection per request (real test of 10 November 2026).
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
-	tlsConfig := &tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{s.cert}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
+		// TLS 1.2 with AEAD suites only, for the session's ECDSA key: no CBC (CR-15).
+		CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256}}
 	s.mu.Lock()
 	s.timer = time.AfterFunc(opts.TTL, s.checkExpiry)
 	s.mu.Unlock()

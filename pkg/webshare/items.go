@@ -86,6 +86,9 @@ func itemsOf(first int, paths []string, files []OpenFile) ([]Item, error) {
 // LinkTTL is how long a download link lasts.
 const LinkTTL = 10 * time.Minute
 
+// maxLinks bounds the links alive at once (H-10); the one that ends soonest makes room.
+const maxLinks = 1024
+
 // link is a download link: a browser saves a file through an address, which carries no
 // Authorization header, and a file read whole by the page's script would not fit in a phone's
 // memory. So the page asks, with the token, for a link to one item: a key of its own, 128
@@ -110,18 +113,30 @@ func (s *Session) handleLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	now := s.now()
+	soonest := ""
 	for k, l := range s.links {
-		if now.After(l.expires) {
+		switch {
+		case now.After(l.expires):
 			delete(s.links, k)
+		case soonest == "" || l.expires.Before(s.links[soonest].expires):
+			soonest = k
 		}
+	}
+	if len(s.links) >= maxLinks {
+		delete(s.links, soonest)
 	}
 	s.links[key] = link{item: it.ID, expires: now.Add(LinkTTL)}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"url": "/dl/" + key})
 }
 
-// handleDownload: GET /dl/{key}, the link's item.
+// handleDownload: GET /dl/{key}, the link's item. A link carries no token, but keeps the
+// guest's address with PinIP (WEB-09, CR-07): the request that made it pinned that address.
 func (s *Session) handleDownload(w http.ResponseWriter, r *http.Request) {
+	if !s.allowIP(r) {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
 	s.mu.Lock()
 	l, ok := s.links[r.PathValue("key")]
 	expired := s.now().After(l.expires)
