@@ -910,6 +910,10 @@ Valeurs par défaut ; toutes sont des paramètres (règle R4).
 ## 13. Journalisation et confidentialité
 - **Niveaux** : erreur, avertissement, information, débogage. Le débogage est désactivé en production.
 - **Interdit dans tout journal et tout événement :** PIN, jeton, secret de QR, clé privée, clé PAKE, `ekm`, mot de passe d'un réseau créé, `K_AB` et les clés qui en sont tirées (`DISC-11`, §6.6), le secret local et les clés qui en sont tirées (`ID-07`, `DISC-11`), contenu de fichier. Un test d'intégration parcourt les journaux d'une session complète et échoue si l'un de ces secrets y apparaît.
+- **Le masquage** (journal, paquet de diagnostic, journal de l'application) :
+  - Chaque secret est inscrit dès sa création : PIN, jetons, mot de passe d'un réseau, secret d'un QR (`TestPairShowRegistersTheQRSecret`).
+  - Les secrets inscrits se bornent par sorte : les PIN qui se succèdent font de la place entre eux, sans jamais chasser le mot de passe d'un réseau encore actif (`TestLiveSecretSurvivesRotatedPINs`).
+  - Des motifs masquent aussi ce que personne n'a inscrit : le secret `s=` d'une adresse `medxfer://`, brute ou échappée en JSON, et une `passphrase` nommée, comme un mot de passe (audit du 29 novembre, CR-13, M-6 : `TestQRSecretIsMasked`, `TestPassphraseIsMasked`).
 - Aucune télémétrie envoyée à l'extérieur, aucun appel réseau hors LAN. Les diagnostics du chapitre 17 restent locaux ; leur partage est une action manuelle de l'utilisateur.
 - Les noms et chemins de fichiers ne sont écrits dans les journaux qu'au niveau débogage.
 - Le texte d'un pair (une erreur qu'il envoie) est cité dans le journal, sur une seule ligne : il n'y écrit pas de ligne de sa façon (audit du 29 novembre, M-15 : `TestPeerErrorStaysOnOneLine`). Les réponses « non pris en charge » qu'il nomme sont gardées 64 par session au plus (`TestUnsupportedAnswersAreBounded`).
