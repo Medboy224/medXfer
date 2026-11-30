@@ -32,7 +32,8 @@ type Params struct {
 }
 
 // Exchange is one side of a run: Share is the message to send to the peer; Finish takes the
-// peer's share and returns the session. A side is used for one run only.
+// peer's share and returns the session. A side serves one run only, and is not safe for
+// concurrent use (#156).
 type Exchange interface {
 	Share() []byte
 	Finish(peerShare []byte) (*Session, error)
@@ -41,7 +42,7 @@ type Exchange interface {
 // Session is a finished run. Each side sends Tag and checks the peer's with Verify (key
 // confirmation in both directions, PAIR-05): only then do both know the other had the PIN.
 type Session struct {
-	isk       []byte // the intermediate session key (never exposed: confirmation only)
+	isk       []byte // the intermediate session key, never exposed: mac_key and Key derive from it
 	macKey    []byte
 	own, peer []byte // each side's message, lv_cat(Y, AD)
 }
