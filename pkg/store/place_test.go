@@ -169,7 +169,8 @@ func TestFinalizeSyncFailureKeepsState(t *testing.T) {
 // over ("overwrite" too); "skip" refuses; a folder whose marker holds the key is resumed.
 func TestResolveRoot(t *testing.T) {
 	root, dir := openRoot(t)
-	key := RootKey([32]byte{1}, "Photos", 3, 100)
+	local := []byte("this device's local key")
+	key := RootKey(local, [32]byte{1}, "Photos", 3, 100)
 	if got, _ := ResolveRoot(root, "Photos", key, PolicyAutoRename); got != (RootPlace{Name: "Photos"}) {
 		t.Fatalf("free: %+v", got)
 	}
@@ -188,7 +189,7 @@ func TestResolveRoot(t *testing.T) {
 	if got, _ := ResolveRoot(root, "Photos", key, PolicyAutoRename); got != (RootPlace{Name: "Photos (1)", Resume: true}) {
 		t.Fatalf("own root: %+v", got)
 	}
-	other := RootKey([32]byte{2}, "Photos", 3, 100)
+	other := RootKey(local, [32]byte{2}, "Photos", 3, 100)
 	if got, _ := ResolveRoot(root, "Photos", other, PolicyAutoRename); got.Name != "Photos (2)" || got.Resume {
 		t.Fatalf("another transfer's root: %+v", got)
 	}
@@ -198,8 +199,11 @@ func TestResolveRoot(t *testing.T) {
 	if err := UnmarkRoot(root, "Photos (1)", key); err != nil || exists(dir, "Photos (1)/"+MarkerName) {
 		t.Fatalf("own marker not removed: %v", err)
 	}
-	if got := RootKey([32]byte{1}, "Photos", 4, 100); got == key {
+	if got := RootKey(local, [32]byte{1}, "Photos", 4, 100); got == key {
 		t.Fatal("another number of items gives the same root key")
+	}
+	if got := RootKey([]byte("another device's"), [32]byte{1}, "Photos", 3, 100); got == key {
+		t.Fatal("another local key gives the same root key (ID-07)")
 	}
 }
 

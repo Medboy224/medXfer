@@ -1,8 +1,6 @@
 package store
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,22 +22,10 @@ const MarkerName = ".medxfer-transfer"
 var markerMagic = [8]byte{'M', 'X', 'R', 'O', 'O', 'T', 0, 1}
 
 // RootKey identifies a transfer's root folder: the same sender, root name, number of items
-// and size mean the same transfer, to resume.
-func RootKey(sender [32]byte, root string, items int, total int64) Key {
-	h := sha256.New()
-	h.Write([]byte("medxfer-v1-root"))
-	h.Write(sender[:])
-	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(root)))
-	h.Write(n[:])
-	h.Write([]byte(root))
-	binary.BigEndian.PutUint64(n[:], uint64(items))
-	h.Write(n[:])
-	binary.BigEndian.PutUint64(n[:], uint64(total))
-	h.Write(n[:])
-	var k Key
-	copy(k[:], h.Sum(nil))
-	return k
+// and size mean the same transfer, to resume. Keyed with local like ResumeKey, it also names
+// the folder's temporary name, which a sender cannot foresee (MarkRoot, CR-05).
+func RootKey(local []byte, sender [32]byte, root string, items int, total int64) Key {
+	return keyOf(local, "medxfer-v2-root", sender, root, int64(items), total)
 }
 
 // RootPlace is where a transfer's root folder goes.

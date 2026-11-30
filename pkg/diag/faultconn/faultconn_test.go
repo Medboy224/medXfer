@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Medboy224/medXfer/pkg/engine"
+	"github.com/Medboy224/medXfer/pkg/identity"
 	"github.com/Medboy224/medXfer/pkg/protocol"
 	"github.com/Medboy224/medXfer/pkg/transfer"
 )
@@ -140,6 +141,9 @@ func sendFile(t *testing.T, size int, chunk uint32) time.Duration {
 	dst := t.TempDir()
 	plain := func(_ context.Context, c net.Conn) (net.Conn, error) { return c, nil }
 	r := transfer.NewReceiver(dst, plain)
+	if r.Device, err = identity.LoadOrCreate(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	r.Workers = 2
 	start := time.Now()
 	results, err := r.Run(ctx, ln.Addr().String(), offer)

@@ -5,6 +5,7 @@
 package store
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -51,18 +52,25 @@ var (
 // same key.
 type Key [32]byte
 
-// ResumeKey is SHA-256(sender's key ‖ path ‖ size ‖ modification time) (bible §8.3, D2).
-func ResumeKey(sender [32]byte, path string, size, mtime int64) Key {
-	h := sha256.New()
-	h.Write([]byte("medxfer-v1-resume"))
+// ResumeKey is HMAC-SHA-256 under local of the sender's key, path, size and modification time
+// (bible §8.3, D2). local is this device's own key (ID-07): a sender knows the rest, and must
+// not make a file of its own read as a partial file of this transfer (CR-05, STO-09).
+func ResumeKey(local []byte, sender [32]byte, path string, size, mtime int64) Key {
+	return keyOf(local, "medxfer-v2-resume", sender, path, size, mtime)
+}
+
+// keyOf is HMAC-SHA-256(local, label ‖ sender ‖ len(name) ‖ name ‖ a ‖ b), in big endian.
+func keyOf(local []byte, label string, sender [32]byte, name string, a, b int64) Key {
+	h := hmac.New(sha256.New, local)
+	h.Write([]byte(label))
 	h.Write(sender[:])
 	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], uint64(len(path)))
+	binary.BigEndian.PutUint64(n[:], uint64(len(name)))
 	h.Write(n[:])
-	h.Write([]byte(path))
-	binary.BigEndian.PutUint64(n[:], uint64(size))
+	h.Write([]byte(name))
+	binary.BigEndian.PutUint64(n[:], uint64(a))
 	h.Write(n[:])
-	binary.BigEndian.PutUint64(n[:], uint64(mtime))
+	binary.BigEndian.PutUint64(n[:], uint64(b))
 	h.Write(n[:])
 	var k Key
 	copy(k[:], h.Sum(nil))

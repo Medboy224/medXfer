@@ -323,16 +323,19 @@ func TestDiscardRemovesOnlyItsFiles(t *testing.T) {
 	}
 }
 
+// D2, ID-07: the resume key depends on the device's local key too, which a sender does not know.
 func TestResumeKey(t *testing.T) {
-	base := ResumeKey([32]byte{1}, "a/b.txt", 10, 20)
-	if base != ResumeKey([32]byte{1}, "a/b.txt", 10, 20) {
+	local := []byte("this device's local key")
+	base := ResumeKey(local, [32]byte{1}, "a/b.txt", 10, 20)
+	if base != ResumeKey(local, [32]byte{1}, "a/b.txt", 10, 20) {
 		t.Fatal("the key is not deterministic")
 	}
 	for name, k := range map[string]Key{
-		"sender": ResumeKey([32]byte{2}, "a/b.txt", 10, 20),
-		"path":   ResumeKey([32]byte{1}, "a/c.txt", 10, 20),
-		"size":   ResumeKey([32]byte{1}, "a/b.txt", 11, 20),
-		"mtime":  ResumeKey([32]byte{1}, "a/b.txt", 10, 21),
+		"sender": ResumeKey(local, [32]byte{2}, "a/b.txt", 10, 20),
+		"path":   ResumeKey(local, [32]byte{1}, "a/c.txt", 10, 20),
+		"size":   ResumeKey(local, [32]byte{1}, "a/b.txt", 11, 20),
+		"mtime":  ResumeKey(local, [32]byte{1}, "a/b.txt", 10, 21),
+		"local":  ResumeKey([]byte("another device's"), [32]byte{1}, "a/b.txt", 10, 20),
 	} {
 		if k == base {
 			t.Errorf("another %s gives the same key", name)

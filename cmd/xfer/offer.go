@@ -11,8 +11,8 @@ import (
 	"github.com/Medboy224/medXfer/pkg/api"
 	"github.com/Medboy224/medXfer/pkg/diag"
 	"github.com/Medboy224/medXfer/pkg/engine"
-	"github.com/Medboy224/medXfer/pkg/identity"
 	"github.com/Medboy224/medXfer/pkg/protocol"
+	"github.com/Medboy224/medXfer/pkg/securechan"
 	"github.com/Medboy224/medXfer/pkg/transfer"
 	"github.com/Medboy224/medXfer/pkg/ui"
 )
@@ -26,10 +26,11 @@ func offerSummary(o protocol.Offer) string {
 }
 
 // checkSpace refuses an offer that does not fit in outDir, before its first byte (STO-07,
-// decision D9 of the J4b plan). What a resume finds there is not needed again.
-func checkSpace(outDir string, offer protocol.Offer, sender identity.Fingerprint) error {
+// decision D9 of the J4b plan). What a resume finds there, for this device (cfg.Identity) and
+// this sender (cfg.Expected), is not needed again.
+func checkSpace(outDir string, offer protocol.Offer, cfg securechan.Config) error {
 	rx := transfer.NewReceiver(outDir, nil)
-	rx.SenderKey = sender
+	rx.SenderKey, rx.Device = cfg.Expected, cfg.Identity
 	space, err := rx.CheckSpace(offer)
 	if err != nil {
 		return err

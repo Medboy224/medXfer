@@ -143,6 +143,11 @@ func pull(t *testing.T, addr string, offer protocol.Offer, join joinFunc) string
 	t.Helper()
 	out := t.TempDir()
 	r := transfer.NewReceiver(out, join)
+	device, err := identity.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Device = device
 	r.Workers = 2
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

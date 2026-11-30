@@ -171,7 +171,7 @@ func (e *chaosEnv) serve(t *testing.T, b chaosBatch) protocol.Offer {
 func (e *chaosEnv) receiver(out string, offer protocol.Offer) *Receiver {
 	id, _ := ParseID(offer.TransferID)
 	r := NewReceiver(out, JoinFunc(securechan.Config{Identity: e.peer, Expected: e.device.Fingerprint}, id))
-	r.SenderKey = e.device.Fingerprint
+	r.SenderKey, r.Device = e.device.Fingerprint, e.peer
 	return r
 }
 
@@ -353,7 +353,7 @@ func TestChaosChild(t *testing.T) {
 	}
 	id, _ := ParseID(cfg.Offer.TransferID)
 	r := NewReceiver(cfg.Out, JoinFunc(securechan.Config{Identity: peer, Expected: device}, id))
-	r.SenderKey = device
+	r.SenderKey, r.Device = device, peer
 	var read atomic.Int64
 	r.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		var d net.Dialer

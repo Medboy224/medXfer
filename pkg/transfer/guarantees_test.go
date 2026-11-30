@@ -92,6 +92,7 @@ func TestDataConnectionsArePinned(t *testing.T) {
 	} {
 		out := t.TempDir()
 		r := NewReceiver(out, JoinFunc(cfg, p.id))
+		r.Device = cfg.Identity
 		r.DialTimeout = time.Second
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_, err := r.Run(ctx, p.addr, offer)
@@ -125,6 +126,7 @@ func TestRefusedReceiverDoesNotWaitForTheSender(t *testing.T) {
 		c.Close()
 		return nil, errors.New("refused")
 	})
+	r.Device = p.peer
 	r.DialTimeout = time.Second
 	r.ReconnectWindow = time.Minute
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -144,6 +146,7 @@ func TestRefusedReceiverDoesNotWaitForTheSender(t *testing.T) {
 func TestUnreachableSenderIsGivenUp(t *testing.T) {
 	offer, _, _ := tree(t, []int{10})
 	r := NewReceiver(t.TempDir(), JoinFunc(securechan.Config{Identity: newID(t)}, ID{}))
+	r.Device = newID(t)
 	r.DialTimeout = 500 * time.Millisecond
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -247,6 +250,7 @@ func TestChangedSourceStartsOver(t *testing.T) {
 	q.serve(t, offer, paths)
 	offer.TransferID = q.id.String()
 	r := NewReceiver(out, JoinFunc(securechan.Config{Identity: q.peer, Expected: q.device.Fingerprint}, q.id))
+	r.Device = q.peer
 	res := runOffer(t, r, q.addr, offer)
 	if res[0].State != ItemDone {
 		t.Fatalf("second run: %+v", res)

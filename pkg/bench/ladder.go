@@ -545,7 +545,7 @@ func (o LadderOptions) offer(ctx context.Context, sink transfer.Sink, noSync boo
 		return o.tls(ctx, raw, ladderOffer, o.Size)
 	}
 	r := transfer.NewReceiver(out, join)
-	r.SenderKey = o.Fingerprint
+	r.SenderKey, r.Device = o.Fingerprint, o.Identity
 	r.Workers, r.Sink, r.NoSync = o.Streams, sink, noSync
 	ev := ladderEvents{diag.NewStages()}
 	r.Events = ev
@@ -595,7 +595,7 @@ func (o LadderOptions) transfer(ctx context.Context) (*diag.Bottleneck, error) {
 		return nil, err
 	}
 	r := transfer.NewReceiver(out, transfer.JoinFunc(securechan.Config{Identity: o.Identity, Expected: o.Fingerprint}, id))
-	r.SenderKey = o.Fingerprint
+	r.SenderKey, r.Device = o.Fingerprint, o.Identity
 	r.Workers = o.Streams
 	space, err := r.CheckSpace(offer)
 	if err != nil {

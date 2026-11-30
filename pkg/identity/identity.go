@@ -18,9 +18,10 @@ import (
 
 // File names inside the configuration directory.
 const (
-	KeyFile   = "identity.key"
-	CertFile  = "identity.crt"
-	TrustFile = "trusted.json"
+	KeyFile    = "identity.key"
+	CertFile   = "identity.crt"
+	TrustFile  = "trusted.json"
+	SecretFile = "local.secret" // LocalKey
 )
 
 // certValidity only matters to TLS stacks that check dates; trust comes from the pinned key.
@@ -31,15 +32,18 @@ type Identity struct {
 	Cert        tls.Certificate
 	Leaf        *x509.Certificate
 	Fingerprint Fingerprint
+
+	secret []byte // local.secret (ID-07)
 }
 
 // LoadOrCreate returns the identity stored in dir, creating it on first use (ID-01): an ECDSA
-// P-256 key (identity.key, PKCS#8 PEM, mode 0600) and a self-signed certificate (identity.crt).
-// A missing, unreadable or expired certificate is re-issued from the same key, so the
-// fingerprint does not change. A missing key means a new identity (ID-06: a reinstall needs a
-// new pairing).
+// P-256 key (identity.key, PKCS#8 PEM, mode 0600), a self-signed certificate (identity.crt)
+// and the local secret (local.secret, ID-07). A missing, unreadable or expired certificate is
+// re-issued from the same key, so the fingerprint does not change. A missing key means a new
+// identity (ID-06: a reinstall needs a new pairing), with a new local secret.
 func LoadOrCreate(dir string) (*Identity, error) {
 	keyPath, certPath := filepath.Join(dir, KeyFile), filepath.Join(dir, CertFile)
+	secretPath := filepath.Join(dir, SecretFile)
 	key, err := loadKey(keyPath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -54,6 +58,7 @@ func LoadOrCreate(dir string) (*Identity, error) {
 			return nil, fmt.Errorf("saving identity key: %w", err)
 		}
 		_ = os.Remove(certPath) // a certificate of an older key must not be reused
+		_ = os.Remove(secretPath)
 	case err != nil:
 		return nil, err
 	}
@@ -67,10 +72,15 @@ func LoadOrCreate(dir string) (*Identity, error) {
 			return nil, fmt.Errorf("saving identity certificate: %w", err)
 		}
 	}
+	secret, err := loadOrCreateSecret(secretPath)
+	if err != nil {
+		return nil, err
+	}
 	return &Identity{
 		Cert:        tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: key, Leaf: leaf},
 		Leaf:        leaf,
 		Fingerprint: FingerprintOf(leaf),
+		secret:      secret,
 	}, nil
 }
 

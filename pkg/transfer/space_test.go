@@ -50,6 +50,7 @@ func TestCheckSpaceSkippedFolderNeedsNothing(t *testing.T) {
 	out := t.TempDir()
 	writeUserFile(t, filepath.Join(out, "folder", "x.txt"), "the user's")
 	r := NewReceiver(out, nil)
+	r.Device = newID(t)
 	r.Policy = store.PolicySkip
 	if s, err := r.CheckSpace(offer); err != nil || s.Need != 0 || !s.Enough() {
 		t.Fatalf("skipped folder: %+v, %v; want nothing needed", s, err)
