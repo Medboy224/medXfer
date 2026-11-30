@@ -111,7 +111,7 @@ func TestNewPeerEndsTheOldTransfers(t *testing.T) {
 			if c.samePeer {
 				peer = a
 			}
-			s.startSession(session.NewChannel(next), peer, "phone", "192.0.2.2", false, false, "")
+			s.startSession(session.NewChannel(next), peer, "phone", "192.0.2.2", false, false, "", nil)
 			if cancelled == c.samePeer {
 				t.Fatalf("transfer cancelled: %v, want %v", cancelled, !c.samePeer)
 			}

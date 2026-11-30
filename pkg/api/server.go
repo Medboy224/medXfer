@@ -679,7 +679,7 @@ func (s *DaemonServer) acceptPairing(conn *securechan.Conn) {
 		if peerName == "" {
 			peerName = ip
 		}
-		s.startSession(ch, fp, peerName, ip, mutual, offer, "")
+		s.startSession(ch, fp, peerName, ip, mutual, offer, "", nil)
 	}
 }
 
@@ -723,9 +723,23 @@ func (s *DaemonServer) listenToSession(sess *session.Channel) {
 			return
 		}
 
+		sessionMessageRead(sess)
+		// handleSessionMessage acts on the active session: a message of one replaced or ended
+		// since acts on nothing (H-7), and its reading stops. Its closing is startSession's:
+		// the old device is told first that it was replaced (PAIR-13).
+		s.mu.RLock()
+		current := s.activeSession == sess
+		s.mu.RUnlock()
+		if !current {
+			return
+		}
 		s.handleSessionMessage(msg)
 	}
 }
+
+// sessionMessageRead runs once a message is read from sess, before it is handled; tests hold
+// the session's reader there.
+var sessionMessageRead = func(*session.Channel) {}
 
 func (s *DaemonServer) handleSessionMessage(msg session.Message) {
 	if pairing.IsTrustMessage(msg.Type) { // PAIR-10
@@ -890,7 +904,7 @@ func (s *DaemonServer) handleSessionMessage(msg session.Message) {
 		}
 		s.Broadcast(NewEvent("log", map[string]string{
 			"level":   "WARN",
-			"message": fmt.Sprintf("peer error %s: %s", msg.Code, msg.Error),
+			"message": fmt.Sprintf("peer error %q: %q", msg.Code, msg.Error), // quoted: the peer's text writes no line of the journal (M-15)
 		}))
 
 	default: // bible §8.2: an unknown type gets error{code: unsupported}
@@ -914,12 +928,16 @@ func (s *DaemonServer) refuseBusy(ch *session.Channel, fp identity.Fingerprint, 
 	return true
 }
 
+// maxUnsupported bounds the peer's unsupported answers remembered in a session: the peer names
+// them, as many as it likes (M-15). Past them, none is logged.
+const maxUnsupported = 64
+
 // firstUnsupported reports whether the peer's unsupported answer what is the first of this
 // session, and remembers it.
 func (s *DaemonServer) firstUnsupported(what string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.unsupported[what] {
+	if s.unsupported[what] || len(s.unsupported) >= maxUnsupported {
 		return false
 	}
 	if s.unsupported == nil {

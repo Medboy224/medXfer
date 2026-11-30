@@ -8,6 +8,7 @@ package api
 // without a code (path P3), as long as both keep the other in their list (PAIR-09).
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,7 +319,7 @@ func (s *DaemonServer) pairWith(target string, u *pairing.URI, offer bool, reqID
 		ch.Close()
 		return nil, err
 	}
-	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID)
+	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID, nil)
 	if err == nil {
 		s.dialedFor(sess, target)
 	}
@@ -357,10 +358,13 @@ type rejectedError struct {
 
 func (e *rejectedError) Error() string { return e.reason }
 
+// errRedialOvertaken: a redial's session came while no longer wanted (startSession).
+var errRedialOvertaken = errors.New("the session dialed again is no longer wanted")
+
 // finishOutgoing waits for the peer's pair_accept and makes the session the active one. offer:
-// offer mutual trust once paired.
+// offer mutual trust once paired. redial: nil, or the context of the redial that dialed.
 func (s *DaemonServer) finishOutgoing(ch *session.Channel, connPeer *securechan.Conn, fp identity.Fingerprint, host string,
-	offer bool, reqID string) (*session.Channel, error) {
+	offer bool, reqID string, redial context.Context) (*session.Channel, error) {
 	_ = connPeer.SetReadDeadline(time.Now().Add(pairReplyTimeout))
 	resp, err := readFromPeer(ch)
 	_ = connPeer.SetDeadline(time.Time{})
@@ -383,14 +387,24 @@ func (s *DaemonServer) finishOutgoing(ch *session.Channel, connPeer *securechan.
 	if err := s.touchTrust(fp, resp.DeviceName, host); err != nil {
 		s.Broadcast(NewEvent("log", map[string]string{"level": "WARN", "message": "could not save the trusted device: " + err.Error()}))
 	}
-	s.startSession(ch, fp, peerName, host, s.mutual(fp, resp.TrustsYou), offer, reqID)
+	if !s.startSession(ch, fp, peerName, host, s.mutual(fp, resp.TrustsYou), offer, reqID, redial) {
+		return nil, errRedialOvertaken
+	}
 	return ch, nil
 }
 
 // startSession makes ch the active session with the device fp, starts its trust negotiation,
-// and says so (paired). offer: offer mutual trust at once.
-func (s *DaemonServer) startSession(ch *session.Channel, fp identity.Fingerprint, name, ip string, mutual, offer bool, reqID string) {
+// and says so (paired). offer: offer mutual trust at once. The session of a redial starts only
+// while that redial goes on: the user, or another session, stopped it while the peer answered
+// (M-15). It reports whether ch started.
+func (s *DaemonServer) startSession(ch *session.Channel, fp identity.Fingerprint, name, ip string, mutual, offer bool, reqID string,
+	redial context.Context) bool {
 	s.mu.Lock()
+	if redial != nil && (redial.Err() != nil || s.activeSession != nil) {
+		s.mu.Unlock()
+		ch.Close()
+		return false
+	}
 	if s.sessionGraceTimer != nil {
 		s.sessionGraceTimer.Stop()
 		s.sessionGraceTimer = nil
@@ -437,6 +451,7 @@ func (s *DaemonServer) startSession(ch *session.Channel, fp identity.Fingerprint
 	if offer && !mutual {
 		s.offerTrust()
 	}
+	return true
 }
 
 // offerTrust sends trust_offer on the active session; past TrustAnswerTime without an answer,
