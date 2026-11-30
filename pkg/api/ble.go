@@ -564,7 +564,7 @@ func (s *DaemonServer) pairByBLE(target string, fp identity.Fingerprint, offer b
 		ch.Close()
 		return nil, err
 	}
-	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID)
+	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID, nil)
 	if err == nil {
 		s.dialedFor(sess, target)
 	}

@@ -202,6 +202,9 @@ func (s *DaemonServer) dropTransfers() {
 	s.lastOffered, s.pendingOffer, s.incomingOffer = nil, nil, nil
 }
 
+// offerBuilt runs once an offer is built, a folder walked, before it is made; tests hold it.
+var offerBuilt hook[func()]
+
 // sendOverSession offers src to the paired device: one offer, joinable from now on by
 // that device only (CHAN-06). A new offer replaces the previous one; none is made while a
 // transfer is active (LIM-08). Once the offer is made, it owns src's descriptors; on an error,
@@ -228,6 +231,9 @@ func (s *DaemonServer) sendOverSession(src sendSource, reqID string) error {
 	if err != nil {
 		return fail(err)
 	}
+	if f := offerBuilt.get(); f != nil {
+		f()
+	}
 	tid, tl, err := s.registerTransfer(sess)
 	if err != nil {
 		return fail(err)
@@ -236,6 +242,11 @@ func (s *DaemonServer) sendOverSession(src sendSource, reqID string) error {
 	o := &outgoingOffer{offer: offer, files: files, open: src.files, l: tl}
 
 	s.mu.Lock()
+	if s.transferCancel != nil { // a transfer began while the offer was built (LIM-08, M-15)
+		s.mu.Unlock()
+		o.l.Close() // withdrawn; its descriptors stay with the caller
+		return fail(errBusy)
+	}
 	s.lastOffered.close()
 	s.lastOffered = o
 	s.currentBatchItems = queueOf(offer)
@@ -466,17 +477,17 @@ func (s *DaemonServer) receive(sess *session.Channel, m *session.Message, saveDi
 	}()
 }
 
-// serveAccepted serves the offer the peer accepted on its data connections.
+// serveAccepted serves the offer the peer accepted on its data connections. An accept that
+// names another transfer leaves the offer waiting as it was (M-15).
 func (s *DaemonServer) serveAccepted(msg session.Message) {
 	s.mu.Lock()
 	o := s.lastOffered
-	s.lastOffered = nil
 	if o == nil || msg.TransferID != o.offer.TransferID {
 		s.mu.Unlock()
-		o.close()
 		s.Broadcast(NewEvent("log", map[string]string{"level": "WARN", "message": "The peer accepted an offer this device no longer makes"}))
 		return
 	}
+	s.lastOffered = nil
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.transferCancel = cancel
 	s.activeTransferID = o.offer.TransferID
@@ -631,6 +642,12 @@ func (s *DaemonServer) peerCompleted(msg session.Message) { s.completeSent(msg.T
 func (s *DaemonServer) completeSent(id string) {
 	s.mu.Lock()
 	if id != "" && (id == s.sentCompletedID || (id != s.activeTransferID && id != s.endedTransferID)) {
+		s.mu.Unlock()
+		return
+	}
+	// One naming no transfer (older versions) ends a sent one only: none in progress, nor a
+	// receive, which is this side's to complete (M-15).
+	if id == "" && (s.activeReceiver != nil || (s.activeTransferID == "" && s.endedTransferID == "")) {
 		s.mu.Unlock()
 		return
 	}

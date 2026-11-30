@@ -170,7 +170,7 @@ func (s *DaemonServer) pairWithPIN(target, pin string, offer bool, reqID string)
 		return nil, err
 	}
 	s.addressTaken(host, fp)
-	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID)
+	sess, err := s.finishOutgoing(ch, connPeer, fp, host, offer, reqID, nil)
 	if err == nil {
 		s.dialedFor(sess, target)
 	}
