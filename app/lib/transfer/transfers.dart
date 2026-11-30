@@ -340,6 +340,7 @@ class Transfers extends ChangeNotifier {
   /// How to send the last send again, if it can be (WP-B.8).
   Future<void> Function()? _again;
   bool _resending = false;
+  bool _accepting = false;
 
   /// The transfer this device sent stopped half way and can be sent again: the receiver keeps
   /// what it got, so it resumes there (bible §9.5).
@@ -366,16 +367,16 @@ class Transfers extends ChangeNotifier {
 
   Future<void> accept() async {
     final offer = _offer;
-    if (offer == null) return;
-    final place = await placeFor?.call(offer);
-    final dir = place?.dir;
-    if (place != null && place.gone.isNotEmpty) _notices.add(ReceiveFolderGone(place.gone, place.dir));
-    _receiveDir = dir;
-    final reply = await _call('respond_offer', {'accept': true, if (dir != null && dir.isNotEmpty) 'save_dir': dir});
-    // Refused for lack of room, the offer stays: the user may free some and accept again.
-    if (reply.ok) {
-      _offer = null;
-      _active = ActiveTransfer(
+    if (offer == null || _accepting) return;
+    _accepting = true;
+    try {
+      final place = await placeFor?.call(offer);
+      if (_offer != offer) return;
+      final dir = place?.dir;
+      if (place != null && place.gone.isNotEmpty) _notices.add(ReceiveFolderGone(place.gone, place.dir));
+      _receiveDir = dir;
+      final previous = _active;
+      final incoming = ActiveTransfer(
         direction: Direction.received,
         device: offer.device,
         name: offer.name,
@@ -384,7 +385,20 @@ class Transfers extends ChangeNotifier {
         stage: Stage.running,
         started: DateTime.now(),
       );
+      // Mark active before awaiting respond_offer so fast completion events are not dropped (H-15).
+      _active = incoming;
       notifyListeners();
+      final reply = await _call('respond_offer', {'accept': true, if (dir != null && dir.isNotEmpty) 'save_dir': dir});
+      if (reply.ok) {
+        if (_offer == offer) _offer = null;
+        notifyListeners();
+      } else {
+        // Refused for lack of room, the offer stays: the user may free some and accept again.
+        if (identical(_active, incoming)) _active = previous;
+        notifyListeners();
+      }
+    } finally {
+      _accepting = false;
     }
   }
 

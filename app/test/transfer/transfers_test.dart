@@ -1,5 +1,6 @@
 // The transfers model on the fake core: sending, receiving, each file's controls, and the
 // history they leave (WP-B.3).
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -438,4 +439,77 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect((t.active!.speedMBps, t.active!.etaSeconds, t.active!.bytes), (0, 0, 170));
   });
+
+  test('#377 H-15: fast transfer_complete arriving before respond_offer returns is not lost', () async {
+    final respondGate = Completer<CoreReply>();
+    final core = _PendingRespondCore(respondGate);
+    final store = MemoryHistoryStore();
+    final t = Transfers(core, history: store, peerName: () => 'PC', downloadDir: () async => '/out');
+    t.take(CoreEvent('incoming_offer', data: {
+      'device_name': 'PC',
+      'file_name': 'tiny.txt',
+      'file_size': 5,
+      'total_files': 1,
+      'items': [_q(0, 'tiny.txt', 5, 'pending')],
+      'enough_space': true,
+      'free_bytes': 1024,
+    }));
+
+    final acceptFuture = t.accept();
+    await _settle();
+
+    // Events emitted by the core before respond_offer finishes must update the running transfer.
+    core.emit(const CoreEvent('transfer_start', data: {'batch_total_bytes': 5}));
+    core.emit(CoreEvent('transfer_complete', data: {
+      'items': [_q(0, 'tiny.txt', 5, 'completed')],
+    }));
+    await _settle();
+
+    respondGate.complete(const CoreReply(ok: true, id: 'ui-1'));
+    await acceptFuture;
+    await _settle();
+
+    expect(t.offer, isNull);
+    expect(t.active?.stage, Stage.done);
+    expect(t.active?.outcome, Outcome.completed);
+    expect(store.entries, hasLength(1));
+  });
+
+  test('#377 H-15: double tap on accept sends respond_offer only once', () async {
+    final respondGate = Completer<CoreReply>();
+    final core = _PendingRespondCore(respondGate);
+    final t = Transfers(core, history: MemoryHistoryStore(), peerName: () => 'PC', downloadDir: () async => '/out');
+    t.take(CoreEvent('incoming_offer', data: {
+      'device_name': 'PC',
+      'file_name': 'tiny.txt',
+      'file_size': 5,
+      'total_files': 1,
+      'items': [_q(0, 'tiny.txt', 5, 'pending')],
+      'enough_space': true,
+      'free_bytes': 1024,
+    }));
+
+    final first = t.accept();
+    final second = t.accept();
+    await _settle();
+
+    expect(core.calls.where((c) => c.action == 'respond_offer'), hasLength(1));
+    respondGate.complete(const CoreReply(ok: true, id: 'ui-1'));
+    await Future.wait([first, second]);
+  });
+}
+
+class _PendingRespondCore extends FakeCore {
+  _PendingRespondCore(this.respondGate);
+
+  final Completer<CoreReply> respondGate;
+
+  @override
+  Future<CoreReply> call(String action, [Map<String, Object?>? payload]) {
+    if (action == 'respond_offer') {
+      calls.add((action: action, payload: payload ?? const <String, Object?>{}));
+      return respondGate.future;
+    }
+    return super.call(action, payload);
+  }
 }
