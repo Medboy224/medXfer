@@ -29,7 +29,13 @@ class MedxferService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        running = true
         return START_NOT_STICKY // the app decides when it runs: never restarted on its own
+    }
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
     }
 
     companion object {
@@ -38,15 +44,22 @@ class MedxferService : Service() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_PROGRESS = "progress"
+        @Volatile private var running = false
 
-        /** Starts the service, or updates its notification. progress: 0 to 100, or -1. */
+        /** Starts the service, or updates its notification in place (#378, M-17). progress: 0 to 100, or -1. */
         fun hold(context: Context, title: String, text: String, progress: Int) {
+            if (running) {
+                context.getSystemService(NotificationManager::class.java)
+                    .notify(NOTIFICATION_ID, build(context, title, text, progress))
+                return
+            }
             val intent = Intent(context, MedxferService::class.java)
                 .putExtra(EXTRA_TITLE, title).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_PROGRESS, progress)
             context.startForegroundService(intent)
         }
 
         fun release(context: Context) {
+            running = false
             context.stopService(Intent(context, MedxferService::class.java))
         }
 
