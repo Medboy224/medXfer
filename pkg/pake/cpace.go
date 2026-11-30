@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	cpaceDSI       = "CPaceRistretto255"
-	sha512Block    = 128 // H.s_in_bytes of SHA-512
-	sidOutputLabel = "CPaceSidOutput"
-	macLabel       = "CPaceMac"
+	cpaceDSI    = "CPaceRistretto255"
+	sha512Block = 128 // H.s_in_bytes of SHA-512
+	macLabel    = "CPaceMac"
 )
 
 // prependLen is the LEB128 encoding of len(data) followed by data (draft A.1.1).
@@ -51,34 +50,6 @@ func lvCat(parts ...[]byte) []byte {
 // LVCat(service, initiator's identity, responder's identity).
 func LVCat(parts ...[]byte) []byte { return lvCat(parts...) }
 
-// lexLarger reports whether a > b in lexicographical order (draft A.3.1).
-func lexLarger(a, b []byte) bool {
-	for i := 0; i < min(len(a), len(b)); i++ {
-		if a[i] != b[i] {
-			return a[i] > b[i]
-		}
-	}
-	return len(a) > len(b)
-}
-
-// oCat is the ordered concatenation (draft A.3.2).
-func oCat(a, b []byte) []byte {
-	if lexLarger(a, b) {
-		return append(append([]byte("oc"), a...), b...)
-	}
-	return append(append([]byte("oc"), b...), a...)
-}
-
-// transcriptIR is the transcript of the initiator-responder setting (draft A.3.4).
-func transcriptIR(ya, ada, yb, adb []byte) []byte {
-	return append(lvCat(ya, ada), lvCat(yb, adb)...)
-}
-
-// transcriptOC is the transcript without roles (draft A.3.6); medXfer uses roles.
-func transcriptOC(ya, ada, yb, adb []byte) []byte {
-	return oCat(lvCat(ya, ada), lvCat(yb, adb))
-}
-
 // generatorString is lv_cat(DSI, PRS, zero padding, CI, sid) (draft A.2).
 func generatorString(dsi, prs, ci, sid []byte, sInBytes int) []byte {
 	zpad := max(0, sInBytes-1-len(prependLen(prs))-len(prependLen(dsi)))
@@ -97,12 +68,6 @@ func iskOf(sid, k, transcript []byte) []byte {
 	h.Write(lvCat([]byte(cpaceDSI+"_ISK"), sid, k))
 	h.Write(transcript)
 	return h.Sum(nil)
-}
-
-// sidOutput is the public session identifier of draft §10.6.
-func sidOutput(transcript []byte) []byte {
-	h := sha512.Sum512(append([]byte(sidOutputLabel), transcript...))
-	return h[:]
 }
 
 // ErrAbort: the peer's share is not a valid element, or the shared point is the neutral element

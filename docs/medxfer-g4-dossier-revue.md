@@ -1,6 +1,7 @@
 # medXfer — Dossier pour la revue cryptographique externe (gate G4)
 
-> Version du 13 octobre 2026, à la fin du jalon J5. Complétée le 2 novembre 2026 (jalon J6d) par le chemin par BLE (§3.7) : protocole codé dans le cœur et l'API, pas encore relié aux radios.
+> Version du 30 novembre 2026, à la fin du lot « Préparation G4 » (#283), qui corrige les constats de la relecture de ce dossier et ceux d'une revue interne (§6.1).
+> Première version le 13 octobre 2026, à la fin du jalon J5. Complétée le 2 novembre 2026 (jalon J6d) par le chemin par BLE (§3.7), relié depuis aux radios d'Android et de Windows.
 > Destinataire : la personne ou le prestataire chargé de la revue externe de l'appairage par PIN. Une version anglaise peut être fournie dès que le prestataire est choisi.
 > Périmètre de la revue (décision D8 du plan J5) :
 > - `pkg/pake` ;
@@ -31,7 +32,7 @@ La **comparaison d'empreintes à l'œil**, qui existait aussi, est retirée (lot
 | Attaquant | Capacités | Ce qui doit tenir |
 |---|---|---|
 | A2, homme du milieu sur le LAN | Intercepte, relaie, modifie et injecte du trafic ; ouvre ses propres sessions TLS avec chaque côté | Il ne peut pas faire appairer les deux appareils honnêtes l'un avec l'autre à travers lui, même en relayant les messages tels quels. Sans le PIN, il ne peut s'appairer avec personne. |
-| A3, devineur de PIN | Se connecte autant de fois qu'il veut au répondant | Un seul essai de PIN par connexion, aucun essai hors ligne, et un nombre d'essais par heure borné (§4.4) |
+| A3, devineur de PIN | Se connecte autant de fois qu'il veut au répondant | Un seul essai de PIN par connexion, aucun essai hors ligne, et un nombre d'essais borné (§3.5) |
 | Observateur des journaux | Lit les journaux et le paquet de diagnostic | Aucun PIN, ISK, `ekm` ou partage n'y apparaît |
 | A7, appareil à portée radio (BLE) | Écoute, se connecte, relaie et rejoue des messages BLE, hors du réseau local | Il n'obtient pas le mot de passe du réseau, ne s'appaire pas sans le PIN, et ne peut pas suivre un appareil d'un lieu à l'autre (§3.7) |
 
@@ -59,7 +60,7 @@ Mode initiateur-répondant. A est l'initiateur, qui saisit le PIN ; B est le ré
 | Entrée | Valeur dans medXfer |
 |---|---|
 | `PRS` | Le PIN en chiffres ASCII, après normalisation (espaces et tirets retirés), 6 à 8 chiffres |
-| `CI` | `lv_cat("medXfer-pair-v1", fp_A, fp_B)` : empreintes de 32 octets lues dans la session TLS, initiateur en premier (brouillon §10.1) |
+| `CI` | `lv_cat("medXfer-pair-v1", fp_A, fp_B)` : empreintes de 32 octets lues dans la session TLS, initiateur en premier (brouillon §10.1). Le nom de la suite n'y entre pas (question 18). |
 | `sid` | `ekm` (32 octets), propre à la session TLS |
 | `ADa`, `ADb` | Vides |
 | Groupe | ristretto255 (RFC 9496), via `github.com/gtank/ristretto255` v0.2.0, au-dessus de `filippo.io/edwards25519` v1.1.0 |
@@ -166,8 +167,9 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v2 pin", 64)`. 
 | §8.3 `calculate_generator` : `element_derivation(SHA-512(gen_str))` | `calculateGenerator`, puis `SetUniformBytes` (RFC 9496 §4.3.4), dans `group.go` |
 | §8.3 tirage du scalaire : 32 octets, bits au-delà du 252ᵉ mis à zéro, scalaire nul refusé | `sampleScalar` (`group.go`) |
 | §7.2 `scalar_mult_vfy`, refus si `K = G.I` ; part de longueur ≠ 32 refusée | `scalarMultVfy`, `cpace.Finish` |
-| A.3.4 `transcript_ir`, §7.2 `ISK = H(lv_cat(DSI‖"_ISK", sid, K) ‖ transcript)` | `transcriptIR`, `iskOf` |
+| A.3.4 `transcript_ir`, §7.2 `ISK = H(lv_cat(DSI‖"_ISK", sid, K) ‖ transcript)` | `cpace.Finish` (le message de A d'abord), `iskOf` |
 | §10.4 confirmation | `cpace.Finish` (`mac_key`), `tag`, `Session.Verify` |
+| A.3.1, A.3.2, A.3.4, A.3.6, §10.6 : fonctions qui ne servent qu'aux vecteurs (`lexLarger`, `oCat`, `transcriptIR`, `transcriptOC`, `sidOutput`) | `pkg/pake/draft_test.go`, hors du code de production |
 
 **Écarts connus avec le brouillon :** aucun.
 - Le `sid` vient du protocole englobant (exporteur TLS) au lieu d'être tiré par l'un des côtés. Le brouillon le permet ; le `sid` est ici unique par session TLS.
@@ -175,7 +177,13 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v2 pin", 64)`. 
 
 **Seul fichier dépendant de la bibliothèque de groupe :** `pkg/pake/group.go` (décision D9). Toute la logique du protocole est écrite dans `cpace.go`, sans arithmétique de corps ni de groupe (`PAIR-06`, reformulée à la gate G1).
 
-**Seule modification de `pkg/pake` depuis la version relue (J6d) :** la méthode `Session.Key(info, n)`, soit `HKDF-SHA-256(ISK, sel vide, info, n)` (`crypto/hkdf`), pour le chemin par BLE (§3.7). Le reste du paquet est inchangé, remarques du point 11 comprises.
+**Modifications de `pkg/pake` depuis la version relue par l'audit du 18 octobre (question 11) :**
+- **J6d :** la méthode `Session.Key(info, n)`, soit `HKDF-SHA-256(ISK, sel vide, info, n)` (`crypto/hkdf`), pour le chemin par BLE (§3.7) ;
+- **lot « Préparation G4 »** (décision G4 de son plan) : les fonctions des seuls vecteurs de test passent dans `draft_test.go`, et la doc d'`Exchange` dit qu'il ne sert qu'à un échange, sans appels simultanés (question 11).
+
+Aucun calcul ne change :
+- les vecteurs B.3 et la comparaison croisée passent sans changement ;
+- les symboles de `pkg/pake` liés dans `xfer` sont les mêmes avant et après (`go tool nm`).
 
 ## 5. Tests
 
@@ -184,10 +192,13 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v2 pin", 64)`. 
 | `pkg/pake/pake_test.go` : `TestDraftAppendixA` | Annexe A : fonctions de chaîne et transcriptions |
 | `pkg/pake/pake_test.go` : `TestDraftAppendixB3`, `TestDraftScalarMultVfy` | Annexe B.3 **octet pour octet** : générateur, Ya, Yb, K, ISK (IR et OC), `sid_output` ; entrées invalides de B.3.11. Vecteurs extraits automatiquement du texte du brouillon (`vectors_b3_test.go`). |
 | `pkg/pake/xcheck_test.go` | **Comparaison avec une autre implémentation**, `the-sarge/cpace` v0.1.3, calculée une seule fois sur 32 entrées aléatoires (longueurs variées, AD vides) : générateur, parts, K, ISK, **Ta et Tb** identiques. Plus les tags des entrées B.3, que le brouillon ne donne pas. Aucune dépendance (D7). |
-| `pkg/pake/pake_test.go` : `TestConfirmation`, `TestBadShares`, `TestErrorsHoldNoSecret`, `FuzzFinish` | Mauvais PIN, autre `ekm`, autres identités, même rôle deux fois, parts altérées ou trop courtes, erreurs sans secret, fuzzing des parts |
+| `pkg/pake/pake_test.go` : `TestConfirmation`, `TestBadShares`, `TestErrorsHoldNoSecret`, `FuzzFinish` | Mauvais PIN, autre `ekm`, autres identités, même rôle deux fois, parts altérées ou trop courtes, erreurs sans secret, fuzzing des parts : environ 1 million d'exécutions de `FuzzFinish` en 60 s le 30 novembre 2026, sans défaut trouvé |
 | `pkg/securechan/channelbinding_test.go` | Même `ekm` aux deux bouts ; deux connexions, deux valeurs ; à travers un relais, deux valeurs différentes |
 | `pkg/pairing/pin_test.go` | Appairage complet ; mauvais PIN ; destruction après 3 échecs (4ᵉ essai refusé, même avec l'ancien PIN exact) ; PIN épuisé indiscernable d'un mauvais PIN ; essai abandonné compté ; **relais MITM** (refusé des deux côtés, essai compté) ; suite inconnue ; expiration ; délai doublé et plafonné ; essais réservés ; tirage et saisie |
-| `pkg/pairing/pin_fuzz_test.go` : `FuzzRespondPIN` | Suite, part et trame de confirmation quelconques : jamais de panique, jamais d'appairage. Environ 100 000 exécutions en 90 s, sans défaut trouvé. |
+| `pkg/pairing/ondemand_bound_test.go` (#283) | La borne de 18 essais tient d'un PIN à la demande à l'autre, quelles que soient les expirations ; pause après 3 demandes sans réponse, et un essai, même faux, compte comme une réponse ; un arrêt tient après un refus ; 2 attentes de saisie au plus |
+| `pkg/pairing/pin_test.go` : `TestRefusalGoesBeforeTheNextPIN` (#283) | Le refus part avant l'affichage du PIN suivant |
+| `pkg/pairing/pin_fuzz_test.go` : `FuzzRespondPIN` | Suite, part et trame de confirmation quelconques : jamais de panique, jamais d'appairage. Environ 88 000 exécutions en 90 s le 30 novembre 2026, sans défaut trouvé. |
+| `pkg/api/pin_demand_test.go` (#283) | Pendant un transfert, une demande de PIN n'affiche rien ; les attentes de saisie plafonnées ; une seule étape à la fois sur une connexion BLE (détecteur de courses) |
 | `pkg/api/pin_test.go`, `pkg/api/pin_secrets_test.go` | Appairage entre deux daemons ; échec sans détail ; **ni PIN ni blob de taille de clé** dans le journal et les événements, après un essai faux puis un bon (vérifié par mutation) |
 | `cmd/xfer/pair_test.go`, `cmd/xfer/oneshot_test.go` | Ligne de commande et envoi ponctuel par PIN |
 
@@ -209,36 +220,93 @@ Puis `K_i2r ‖ K_r2i = HKDF-SHA-256(ISK, sel vide, "medXfer-ble-v2 pin", 64)`. 
 | `TestBLERelayChangesNonce`, `TestBLETampered` | Un relais qui change un nonce casse la confirmation ; un message modifié, coupé, allongé ou d'un autre type est refusé |
 | `TestBLESameChallengeGivesNewTags`, `TestBLESuffixChangedByARelay`, `TestBLETrustedOnce` (#283) | Le même défi envoyé deux fois ne donne aucune étiquette commune ; un relais qui change le suffixe de la demande casse la confirmation ; une seule demande par échange de confiance |
 | `TestBLENothingStableInClear` | Aucune empreinte, aucun nom ni mot de passe de réseau en clair dans les messages |
-| `TestBLEOnePINRequest`, `TestBLEStalePINRequest` | Une seule demande de PIN à la fois ; « Refuser » ; une connexion perdue ne garde pas l'écran |
-| `FuzzBLEReceive` | Messages quelconques, dans n'importe quel ordre : jamais de panique, jamais de demande authentifiée. Environ 1,5 million d'exécutions en 60 s, sans défaut trouvé. |
+| `TestBLEOnePINRequest`, `TestBLEStalePINRequest`, `TestBLERefusalFreesTheRequest` | Une seule demande de PIN à la fois ; « Refuser », qui libère la place ; une connexion perdue ne garde pas l'écran |
+| `TestBLEAckBeforeAnyExchange`, `TestTrustCommitWithABadKeyWritesNothing` (#283) | Un accusé de réception avant tout échange est refusé ; un `trust_commit` dont la clé n'a pas 32 octets n'enregistre rien |
+| `FuzzBLEReceive` | Messages quelconques, dans n'importe quel ordre : jamais de panique, jamais de demande authentifiée. Environ 1,6 million d'exécutions en 60 s le 30 novembre 2026, sans défaut trouvé. |
 | `pkg/api/ble_test.go` : `TestBLEByPINThenPairBLE`, `TestPairBLEWithoutBLEIsRefused`, `TestBLEPINRefused` | Le chemin du PIN entre deux daemons, jusqu'à la session par `pair_ble` ; rien d'écrit (`PAIR-08`) ; **ni le mot de passe du réseau ni le PIN dans le journal**, même écrits par une ligne maladroite ; `pair_ble` sans BLE refusé ; « Refuser » arrête la demande. |
 
-**Reproduire :** `go test ./pkg/pake ./pkg/pairing ./pkg/securechan ./pkg/api` ; `go test -run XXX -fuzz FuzzRespondPIN ./pkg/pairing` ; `go test -run XXX -fuzz FuzzBLEReceive ./pkg/pairing`.
+**Essais réels du lot « Préparation G4 »**, sur les appareils du développeur :
+- **29 novembre 2026, chemin par BLE en version 2** :
+  - deux appareils de confiance, un téléphone Android et un PC Windows, se reconnaissent par leurs étiquettes, puis ouvrent une session sur le réseau créé ;
+  - deux téléphones sans confiance s'appairent par un PIN échangé par BLE ;
+  - un mauvais PIN est refusé.
+- **30 novembre 2026, PIN à la demande** (un PC Windows ; un téléphone Android et la ligne de commande dans Termux) :
+  - appairage par un PIN tiré à la demande ;
+  - 3 demandes refusées, puis une 4ᵉ refusée sans rien afficher ; afficher un PIN lève la pause ;
+  - une demande pendant un transfert n'affiche rien, et le transfert continue.
+
+**Reproduire :** `go test ./pkg/pake ./pkg/pairing ./pkg/securechan ./pkg/api` ; `go test -run XXX -fuzz FuzzRespondPIN ./pkg/pairing` ; `go test -run XXX -fuzz FuzzBLEReceive ./pkg/pairing` ; `go test -run XXX -fuzz FuzzFinish ./pkg/pake`.
 
 ## 6. Limites connues et questions pour la revue
 
-1. **Fenêtre d'appairage bornée.** Chaque PIN tiré à nouveau repousse la fin de l'attente, mais l'attente s'arrête après 2 séries de PIN détruits (#105, §3.4). **Ce plafond de 18 essais par attente vous paraît-il suffisant ?**
+1. **Fenêtre d'appairage bornée.** Chaque PIN tiré à nouveau repousse la fin de l'attente, mais l'attente s'arrête après 2 séries de PIN détruits (#105, §3.4). Depuis #283, la borne tient aussi d'un PIN à la demande au suivant (§3.6) : avant, un PIN tiré après une expiration repartait de zéro. **Ce plafond de 18 essais par attente vous paraît-il suffisant ?**
 2. **Ordre des confirmations.** Le répondant confirme le premier (§3.3). **Confirmez-vous qu'il ne donne rien de plus qu'un essai en ligne par connexion ?**
-3. **PIN factice.** Sans essai disponible, le calcul est le même (CPace complet sur un PIN aléatoire). Seules quelques différences de temps restent possibles, liées à l'état interne : un verrou et l'accès au PIN. **Une différence de temps mesurable révélerait-elle l'état du compteur ?**
+3. **PIN factice.** Sans essai disponible, le calcul est le même (CPace complet sur un PIN aléatoire). Seules quelques différences de temps restent possibles, liées à l'état interne : un verrou et l'accès au PIN. Deux différences plus grandes sont corrigées depuis #283 : sur TLS, le refus part avant la fin de l'essai, qui peut tirer et afficher un autre PIN (§3.4) ; sur BLE, la confirmation est vérifiée même sur un PIN factice. **Une différence de temps mesurable révélerait-elle encore l'état du compteur ?**
 4. **Effacement des secrets.** Le scalaire, l'ISK et `mac_key` ne sont pas effacés explicitement : Go ne le garantit pas, à cause du ramasse-miettes et des copies. **Est-ce acceptable pour des secrets éphémères de ce type ?**
 5. **Noms d'appareils.** Ils ne sont pas authentifiés au-delà de la clé. Ce sont des libellés, que l'appareil distant pourrait fixer à n'importe quelle valeur, y compris le nom d'un autre appareil. Seule l'empreinte affichée identifie l'appareil.
-6. **Limitation des connexions non authentifiées (LIM-01)** : 16 simultanées, 5 nouvelles par minute et par IP. Question ouverte côté produit : issue #93.
+6. **Limitation des connexions non authentifiées (LIM-01)** : 16 simultanées, 5 nouvelles par minute et par IP. Question ouverte côté produit : issue #93. Depuis #283, 2 connexions au plus attendent à la fois la saisie d'un PIN à la demande (§3.6) : sans ce plafond, 16 d'entre elles, gardées chacune jusqu'à 2 minutes, bloquaient tout appairage.
 7. **Brouillon, pas encore RFC.** Le brouillon 21 attend l'éditeur RFC. Une révision des vecteurs à la publication serait vérifiée par les mêmes tests.
 8. **Bibliothèque de groupe.** `gtank/ristretto255` est épinglée dans `go.sum`. Sa revue est hors périmètre, mais **un avis sur ce choix est bienvenu**.
-9. **PIN à la demande** (§3.6). N'importe quel appareil du réseau peut faire afficher un PIN sur un appareil qui écoute. Il n'obtient pas d'essai de plus (même PIN tant qu'il est valable, borne du §3.5), mais il peut le faire apparaître à l'écran sans y avoir été invité. **Ce comportement, inspiré de l'association par saisie de code du Bluetooth, vous paraît-il acceptable ?**
-10. **Étiquettes de reconnaissance** (bible `DISC-11`). Une fois la confiance mutuelle établie, chaque appareil annonce `HMAC-SHA-256(K_AB, label ‖ fp ‖ période de 10 min)[:8]`, avec une clé de 32 octets échangée dans `trust_commit`, donc dans un canal déjà authentifié. HMAC vient de la bibliothèque standard de Go. Le but : qu'un appareil de confiance reconnaisse l'autre dans la découverte, sans qu'un tiers puisse relier deux annonces. Comme en BLE (question 16), une annonce porte toujours 16 étiquettes : les places libres sont prises par `HMAC-SHA-256(K_pad, période ‖ i)[:8]`, et l'ensemble est trié. `K_pad = HKDF-SHA-256(clé privée ECDSA P-256 de l'appareil, info "medXfer-pad-v1")` : secrète, et la même d'un lancement à l'autre, pour qu'un redémarrage dans la période ne distingue pas les vraies étiquettes, qui restent, de celles qui changeraient. La période précédente et la suivante sont acceptées. **8 octets et 10 minutes vous paraissent-ils suffisants contre le suivi ? Tirer `K_pad` de la clé de signature par HKDF, plutôt que d'un secret à part, vous paraît-il acceptable ?**
-11. **Remarques de l'audit externe du 18 octobre 2026** (#156). Elles portent sur `pkg/pake`, que nous n'avons pas modifié, pour que le code relu soit celui de ce dossier. Seule la variable inutilisée `errInvalidElement` a été retirée.
-    - Le champ `finished` de `cpace` n'est pas protégé par un verrou : un échange est utilisé par une seule goroutine, mais rien ne l'impose.
-    - `Session` garde l'ISK (champ `isk`) après le calcul de `mac_key` ; seuls les tests le lisent.
-    - Les fonctions du mode « initiateur-répondeur » et du mode « ordonné » (`transcriptOC`, `oCat`, `lexLarger`) sont compilées dans le binaire, alors que medXfer n'utilise que le premier ; les autres ne servent qu'aux vecteurs de test.
+9. **PIN à la demande** (§3.6). N'importe quel appareil du réseau peut faire afficher un PIN sur un appareil qui écoute. Il n'obtient pas d'essai de plus (même PIN tant qu'il est valable, borne du §3.5), mais il peut le faire apparaître à l'écran sans y avoir été invité. Depuis #283, trois limites s'y ajoutent (§3.6) : rien ne s'affiche pendant un transfert ; après 3 demandes sans réponse, plus aucun PIN n'est tiré jusqu'à un geste de l'utilisateur ; 2 attentes de saisie au plus. **Ce comportement, inspiré de l'association par saisie de code du Bluetooth, vous paraît-il acceptable ?**
+10. **Étiquettes de reconnaissance** (bible `DISC-11`). Une fois la confiance mutuelle établie, chaque appareil annonce `HMAC-SHA-256(K_AB, label ‖ fp ‖ période de 10 min)[:8]`, avec une clé de 32 octets échangée dans `trust_commit`, donc dans un canal déjà authentifié. HMAC vient de la bibliothèque standard de Go. Le but : qu'un appareil de confiance reconnaisse l'autre dans la découverte, sans qu'un tiers puisse relier deux annonces. Comme en BLE (question 16), une annonce porte toujours 16 étiquettes : les places libres sont prises par `HMAC-SHA-256(K_pad, période ‖ i)[:8]`, et l'ensemble est trié. `K_pad = HKDF-SHA-256(clé privée ECDSA P-256 de l'appareil, info "medXfer-pad-v1")` : secrète, et la même d'un lancement à l'autre, pour qu'un redémarrage dans la période ne distingue pas les vraies étiquettes, qui restent, de celles qui changeraient. La période précédente et la suivante sont acceptées. La revue interne (§6.1) déconseille de tirer `K_pad` de la clé de signature. Un secret local à part est à l'étude, car il pourrait servir aussi au journal de reprise des transferts : la décision viendra avec le lot qui vérifie ce journal (décision A4 du plan de l'audit du 29 novembre). **8 octets et 10 minutes vous paraissent-ils suffisants contre le suivi ? Tirer `K_pad` de la clé de signature par HKDF, plutôt que d'un secret à part, vous paraît-il acceptable ?**
+11. **Remarques de l'audit externe du 18 octobre 2026** (#156), sur `pkg/pake`. Le paquet est resté gelé jusqu'au lot « Préparation G4 », qui les traite ainsi (§4) :
+    - **Le champ `finished` de `cpace` n'est pas protégé par un verrou.** La doc d'`Exchange` dit maintenant qu'un échange ne sert qu'une fois, sans appels simultanés. Dans `pkg/pairing`, chaque échange vit dans une seule fonction. Seul celui de l'initiateur par BLE est gardé d'une étape à l'autre, dans un `BLEClient` dont le démon fait passer les étapes une à une, sous un verrou par connexion (#283).
+    - **`Session` garde l'ISK (champ `isk`).** `Session.Key` en tire les clés du chemin par BLE (§3.7), après la confirmation : l'ISK doit donc rester. Il n'est ni exporté ni journalisé.
+    - **Les fonctions des seuls vecteurs de test** (`lexLarger`, `oCat`, `transcriptIR`, `transcriptOC`, `sidOutput`) sont dans `draft_test.go`. Le lieur de Go les écartait déjà de `xfer` (§4) ; elles sortent maintenant du code de production, que la revue lit.
 
-    **Faut-il corriger l'un de ces points avant la publication ?**
+    **Reste-t-il un point à corriger avant la publication ?**
 12. **CPace sans TLS, empreintes hors du CI** (§3.7). Le CI ne porte qu'une étiquette, le `sid` est fait des deux nonces, et les empreintes passent ensuite chiffrées sous une clé tirée de l'ISK. **Cela donne-t-il la même garantie que des empreintes dans le CI, contre un homme du milieu et contre un partage de clé avec un tiers ?**
 13. **Clés tirées de l'ISK.** `mac_key = SHA-512("CPaceMac" ‖ sid ‖ ISK)` pour la confirmation, et `HKDF-SHA-256(ISK, "medXfer-ble-v2 pin")` pour le chiffrement. **Cette séparation des clés vous paraît-elle suffisante ?**
-14. **Chemin de confiance sans confidentialité persistante.** Les clés sont tirées de `K_AB`, statique, et des deux défis. Qui obtiendrait `K_AB` plus tard lirait le mot de passe d'un réseau enregistré, déjà arrêté et jamais réutilisé. **Faut-il ajouter un échange X25519 (`crypto/ecdh`, bibliothèque standard) ?**
-15. **AES-GCM à nonce compté et implicite**, sous des clés neuves à chaque échange, un sens par clé. **Une objection ?**
-16. **Suivi par BLE.** Un inconnu voit l'UUID tant que l'application cherche ou attend un appareil, et le suffixe tiré à chaque lancement : il peut relier les annonces d'un appareil pendant un lancement, pas au-delà. Les étiquettes sont toujours 16, tronquées à 8 octets, et ne servent qu'à désigner une clé. **Ce niveau vous paraît-il acceptable ?**
-17. **Demande de PIN par radio.** La question 9 s'étend à toute personne à portée Bluetooth, hors du réseau. L'appareil montre la demande avec le suffixe du demandeur et un bouton « Refuser », une demande à la fois. **Faut-il une limite de plus ?**
+14. **Chemin de confiance sans confidentialité persistante.** Les clés sont tirées de `K_AB`, statique, et des deux défis. Qui obtiendrait `K_AB` plus tard lirait le mot de passe d'un réseau enregistré, déjà arrêté et jamais réutilisé.
+    - **Le mot de passe est neuf à chaque réseau, vérifié dans le code :**
+      - sous Windows et Linux, `drawNetwork` (`app/lib/platform/hotspot.dart`) tire à chaque démarrage 12 caractères sur un alphabet de 32, soit 60 bits, par `Random.secure()` ;
+      - le groupe Wi-Fi Direct d'Android fait de même, par `SecureRandom` (`WifiDirectGroup.kt`).
+    - **Le point d'accès local d'Android** (`LocalOnlyHotspot`) a un mot de passe choisi par Android, que medXfer ne contrôle pas.
+
+    **Faut-il ajouter un échange X25519 (`crypto/ecdh`, bibliothèque standard) ?**
+15. **AES-GCM à nonce compté et implicite**, sous des clés neuves à chaque échange, un sens par clé. Depuis #283, le démon fait passer les étapes d'une connexion BLE une à une, sous un verrou par connexion : deux étapes lancées en même temps par l'application ne peuvent plus sceller deux messages sous la même clé et le même nonce. **Une objection ?**
+16. **Suivi par BLE.** Un inconnu voit l'UUID tant que l'application cherche ou attend un appareil, et le suffixe tiré à chaque lancement : il peut relier les annonces d'un appareil pendant un lancement, pas au-delà. Les étiquettes sont toujours 16, tronquées à 8 octets, et ne servent qu'à désigner une clé. Depuis la version 2 des messages (#283), elles dépendent aussi du défi du répondant. Avant, le même défi envoyé deux fois faisait revenir les mêmes étiquettes, et un appareil qui avait au moins un appareil de confiance se suivait d'un lieu à l'autre. **Ce niveau vous paraît-il acceptable ?**
+17. **Demande de PIN par radio.** La question 9 s'étend à toute personne à portée Bluetooth, hors du réseau. L'appareil montre la demande avec le suffixe du demandeur et un bouton « Refuser », une demande à la fois. Depuis #283 :
+    - « Refuser » libère la place de la demande ;
+    - après 3 demandes sans réponse, par BLE comme par le réseau, plus aucun PIN n'est tiré jusqu'à un geste de l'utilisateur (§3.6).
+
+    **Ces limites vous paraissent-elles suffisantes ?**
+18. **La suite hors du CI sur TLS.** Sur TLS, le nom de la suite, porté par `pair_pin`, n'entre pas dans le CI (§3.2).
+    - Avec une seule suite, il n'y a rien à rétrograder : une suite inconnue est refusée.
+    - Avant d'en ajouter une seconde, il faudra la lier. Cela change le CI, donc le protocole d'appairage : ce sera une nouvelle version (`medXfer-pair-v2`).
+    - Sur BLE, la suite est déjà dans le CI (§3.7).
+
+    **Une objection à reporter ce lien à la seconde suite ?**
+19. **Relais par BLE.** Deux radios reliées par un tunnel peuvent faire croire à un appareil que l'autre est à portée Bluetooth.
+    - L'attaquant n'obtient aucun secret : sans le PIN ni `K_AB`, il ne déchiffre et ne modifie rien.
+    - La session TLS qui suit authentifie les deux clés de bout en bout.
+    - Il ne fait qu'étendre la portée d'un appairage que les deux utilisateurs mènent eux-mêmes.
+
+    C'est une limite connue, sans parade prévue.
+
+### 6.1 Avis d'une revue interne (29 novembre 2026)
+
+Une revue cryptographique interne au projet a répondu aux 17 premières questions le 29 novembre 2026, sur le code de `main` à cette date. **Elle ne remplace pas la revue externe** (gate G4). Ses avis sont donnés ici pour que la revue externe sache ce qui a déjà été examiné, et ce qui en a été fait.
+
+| Question | Avis de la revue interne | Suite donnée |
+|---|---|---|
+| 1 | Suffisant, à condition que la borne tienne d'un PIN à la demande au suivant | Corrigé (#283) |
+| 2 | Confirmé : un essai par connexion | — |
+| 3 | Le temps de réponse révélait l'état du compteur, jamais le PIN | Corrigé sur TLS et sur BLE (#283) |
+| 4 | Acceptable pour des secrets éphémères | — |
+| 5 | Correct ; enlever aussi les caractères de contrôle des noms qu'affiche la ligne de commande | Hors du périmètre de la revue : les noms de la découverte, #389 |
+| 6 | Saturation possible par des connexions qui attendent la saisie d'un PIN | Attentes plafonnées à 2 (#283) |
+| 7 | Acceptable | — |
+| 8 | Acceptable ; à remplacer si une implémentation maintenue apparaît | — |
+| 9 | Acceptable, avec un refus pendant un transfert et une pause après les refus | Fait (#283) |
+| 10 | 8 octets et 10 minutes suffisent ; préférer à `K_pad` un secret local à part | En attente (question 10) |
+| 11 | Appliquer la décision G4 | Fait (§4, question 11) |
+| 12 | Mêmes garanties contre un homme du milieu et un partage de clé ; reste le relais par BLE | Limite connue (question 19) |
+| 13 | Séparation suffisante | — |
+| 14 | Risque limité si le mot de passe est neuf à chaque réseau ; X25519 non bloquant | Vérifié (question 14) |
+| 15 | Pas d'objection, si deux étapes ne peuvent pas sceller sous le même nonce | Corrigé (#283) |
+| 16 | Suivi possible avec la version 1 ; acceptable avec la version 2 | Corrigé (#283) |
+| 17 | Une limite de plus est nécessaire, et « Refuser » doit libérer la place | Fait (#283) |
 
 ## 7. Références
 
