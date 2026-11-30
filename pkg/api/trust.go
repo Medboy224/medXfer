@@ -72,6 +72,14 @@ var (
 // busyWith reports whether a session of fp would take another device's (PAIR-13, #298): one
 // with a transfer, or any for a redial, which is no user's choice. The same device that comes
 // back keeps its session and its transfer.
+// transferring reports whether a transfer runs: no PIN is then drawn on demand (decision G2 of
+// the G4 plan), PAIR-13 refusing the pairing once the PIN is typed.
+func (s *DaemonServer) transferring() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.activeTransferID != ""
+}
+
 func (s *DaemonServer) busyWith(fp identity.Fingerprint, redial bool) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

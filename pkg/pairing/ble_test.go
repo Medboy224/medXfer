@@ -509,6 +509,33 @@ func TestBLETrustedOnce(t *testing.T) {
 	}
 }
 
+// BLE-07, CR-09 (plan of the audit of 29 November): "Refuser" frees the place of the request.
+// The refused connection kept it until it went or its 2 minutes passed: a refused requester that
+// stayed silent shut every other unknown device out.
+func TestBLERefusalFreesTheRequest(t *testing.T) {
+	b := device(t, "b")
+	r, _ := bleResponder(t, b, &shownPINs{}, PINConfig{})
+	refusedConn := r.Conn()
+	wanted, _ := bleClient(t, device(t, "first")).PINWanted()
+	send(t, refusedConn, wanted)
+	r.RefusePIN()
+	other, _ := bleClient(t, device(t, "second")).PINWanted()
+	if _, err := r.Conn().Receive(other); err != nil {
+		t.Fatalf("another device after a refusal: %v", err)
+	}
+	pin, _ := bleClient(t, device(t, "first")).PIN("123456")
+	refused(t, refusedConn, pin, "the refused connection, afterwards")
+}
+
+// CR-10 (plan of the audit of 29 November): an ack read before any exchange is refused. It read
+// a box the exchange had not made yet.
+func TestBLEAckBeforeAnyExchange(t *testing.T) {
+	c := bleClient(t, device(t, "a"))
+	if err := c.Ack(bleEncode(bleAck, make([]byte, 16))); !errors.Is(err, ErrRefused) {
+		t.Fatalf("an ack out of turn: %v, want ErrRefused", err)
+	}
+}
+
 // BLE-07: one request of a PIN at a time; "Refuser" refuses it.
 func TestBLEOnePINRequest(t *testing.T) {
 	a, b := device(t, "a"), device(t, "b")

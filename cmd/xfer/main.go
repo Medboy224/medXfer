@@ -463,6 +463,12 @@ func handleNode() error {
 				var name string
 				var err error
 				if msg.Type == pairing.TypePINWanted {
+					release, ok := pinDemand.Await() // the waits for a typing are capped (CR-12)
+					if !ok {
+						_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
+						ch.Close()
+						return
+					}
 					demandFrom.Store(peerIP)
 					name, err = pairing.AnswerPINWanted(ch, conn, func() (*pairing.PIN, error) {
 						if shown != nil {
@@ -470,6 +476,7 @@ func handleNode() error {
 						}
 						return pinDemand.Get()
 					}, nodeID.Fingerprint)
+					release() // the typing is over: the session that may follow holds no place
 				} else {
 					pin := shown
 					if pin == nil {
@@ -482,7 +489,9 @@ func handleNode() error {
 					return
 				}
 				if err != nil {
-					_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
+					if !errors.Is(err, pairing.ErrRejected) { // else already sent, before the attempt ended
+						_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
+					}
 					ch.Close()
 					fmt.Printf("\n[-] PIN pairing attempt from %s refused.\n", peerIP)
 					printPrompt()

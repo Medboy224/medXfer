@@ -104,6 +104,7 @@ type bleServerConn struct {
 }
 
 type bleClientConn struct {
+	mu     sync.Mutex // a step at a time: pairing.BLEClient is not for concurrent use (CR-02)
 	client *pairing.BLEClient
 	last   time.Time
 }
@@ -188,6 +189,9 @@ func (s *DaemonServer) blePIN(suffix string) (*pairing.PIN, error) {
 	s.mu.Unlock()
 	if shown != nil {
 		return shown, nil
+	}
+	if s.transferring() { // nothing on screen during a transfer (G2): the neutral refusal
+		return nil, pairing.ErrRefused
 	}
 	return demand.Get()
 }
@@ -368,11 +372,14 @@ func (s *DaemonServer) handleBLEClient(rs Responder, req RequestMessage) {
 		reply(map[string]any{"closed": true})
 		return
 	}
-	c, err := s.bleClient(p.Conn, p.Step == "hello" || p.Step == "pin_wanted")
+	cc, err := s.bleClient(p.Conn, p.Step == "hello" || p.Step == "pin_wanted")
 	if err != nil {
 		fail(err.Error())
 		return
 	}
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	c := cc.client
 	msg, err := base64.StdEncoding.DecodeString(p.Data)
 	if err != nil {
 		fail("invalid data")
@@ -459,12 +466,12 @@ func (s *DaemonServer) handleBLEClient(rs Responder, req RequestMessage) {
 }
 
 // bleClient is the exchange on conn; fresh: a new one, replacing any.
-func (s *DaemonServer) bleClient(conn string, fresh bool) (*pairing.BLEClient, error) {
+func (s *DaemonServer) bleClient(conn string, fresh bool) (*bleClientConn, error) {
 	s.ble.mu.Lock()
 	defer s.ble.mu.Unlock()
 	if c := s.ble.clients[conn]; c != nil && !fresh {
 		c.last = time.Now()
-		return c.client, nil
+		return c, nil
 	}
 	if !fresh {
 		return nil, errors.New("no such connection")
@@ -490,8 +497,9 @@ func (s *DaemonServer) bleClient(conn string, fresh bool) (*pairing.BLEClient, e
 	if err != nil {
 		return nil, err
 	}
-	s.ble.clients[conn] = &bleClientConn{client: c, last: time.Now()}
-	return c, nil
+	cc := &bleClientConn{client: c, last: time.Now()}
+	s.ble.clients[conn] = cc
+	return cc, nil
 }
 
 func (s *DaemonServer) bleDropClient(conn string) {

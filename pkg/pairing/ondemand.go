@@ -51,20 +51,30 @@ func (p *PIN) Live() bool {
 	return reuse
 }
 
+// ErrPINRequestsPaused: the last demands of a PIN were left unanswered, refused or expired,
+// and no PIN is drawn on demand until the user shows one (decision G3 of the G4 plan).
+var ErrPINRequestsPaused = errors.New("pairing: PIN requests paused until a PIN is shown")
+
 // PINOnDemand draws a PIN when a device asks for one, and keeps it while it is valid: every
 // demand meanwhile gets the same PIN, so asking again gives a guesser no new attempts
-// (PAIR-04). Once MaxSeries series of PINs were destroyed, it draws no more (#105): the user
-// starts over with Reset. It is safe for concurrent use.
+// (PAIR-04). The attempts, their series and delays go on from one PIN to the next until a
+// pairing or Reset: a wait admits MaxSeries × 3 × Attempts attempts, whatever expires (#283).
+// Once they are over, it draws no more (#105); after MaxUnanswered demands left unanswered in
+// a row, it draws none until Reset either (G3). The user starts over with Reset. It is safe for
+// concurrent use.
 type PINOnDemand struct {
 	cfg PINConfig
 
-	mu      sync.Mutex
-	pin     *PIN
-	stopped bool
+	mu         sync.Mutex
+	pin        *PIN
+	stopped    bool
+	carry      pinCarry // from the PINs before, since the last pairing or Reset
+	unanswered int      // PINs drawn on demand in a row that nobody tried
+	waiting    int      // connections waiting for the PIN to be typed (Await)
 }
 
 // NewPINOnDemand returns a source of PINs drawn with c; none is drawn yet.
-func NewPINOnDemand(c PINConfig) *PINOnDemand { return &PINOnDemand{cfg: c} }
+func NewPINOnDemand(c PINConfig) *PINOnDemand { return &PINOnDemand{cfg: c.withDefaults()} }
 
 // Get returns the PIN to answer a demand with, drawing (and showing) one when none is valid.
 func (d *PINOnDemand) Get() (*PIN, error) {
@@ -82,14 +92,53 @@ func (d *PINOnDemand) Get() (*PIN, error) {
 		if reuse {
 			return d.pin, nil
 		}
-		d.pin.Close()
+		d.retireLocked()
 	}
-	p, err := NewPIN(d.cfg)
+	if d.unanswered >= d.cfg.MaxUnanswered {
+		return nil, ErrPINRequestsPaused
+	}
+	p, err := startPIN(d.cfg, d.carry)
 	if err != nil {
 		return nil, err
 	}
 	d.pin = p
 	return p, nil
+}
+
+// retireLocked closes the current PIN, and keeps what the next one takes from it: nothing
+// after a pairing; a demand unanswered when nobody tried it; a stop, until Reset.
+func (d *PINOnDemand) retireLocked() {
+	carry, paired, tried, stopped := d.pin.handOver()
+	d.pin, d.carry = nil, carry
+	if stopped && !paired {
+		d.stopped = true
+	}
+	if paired || tried {
+		d.unanswered = 0
+	} else {
+		d.unanswered++
+	}
+}
+
+// Await reserves one of the MaxWaiting places of a connection that waits for the PIN to be
+// typed, and returns its release, to call once, when the wait ends. Each waiting connection
+// holds a place of the admission gate (LIM-01) for up to a PIN's life: uncapped, 16 of them
+// shut every pairing out (CR-12). ok is false when all places are taken.
+func (d *PINOnDemand) Await() (release func(), ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.waiting >= d.cfg.MaxWaiting {
+		return nil, false
+	}
+	d.waiting++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			d.waiting--
+			d.mu.Unlock()
+		})
+	}, true
 }
 
 // Current returns the PIN on screen without drawing one: nil when none is live. A device that
@@ -103,23 +152,24 @@ func (d *PINOnDemand) Current() *PIN {
 	return nil
 }
 
-// Reset forgets the current PIN and a stop: the user asked to pair again.
+// Reset forgets the current PIN, a stop, a pause and the attempts made: the user asked to pair
+// again.
 func (d *PINOnDemand) Reset() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pin != nil {
 		d.pin.Close()
 	}
-	d.pin, d.stopped = nil, false
+	d.pin, d.stopped, d.carry, d.unanswered = nil, false, pinCarry{}, 0
 }
 
-// Close forgets the current PIN.
+// Close ends the current PIN: after a pairing (PAIR-02), or refused by the user. Its attempts
+// go on to the next PIN; refused before anyone tried it, it is a demand unanswered.
 func (d *PINOnDemand) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pin != nil {
-		d.pin.Close()
-		d.pin = nil
+		d.retireLocked()
 	}
 }
 

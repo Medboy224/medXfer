@@ -450,7 +450,8 @@ func (r *BLEResponder) RefusePIN() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.pinConn != nil {
-		r.pinConn.refused.Store(true)
+		r.pinConn.refused.Store(true) // its next message is refused
+		r.pinConn = nil               // and another device may ask (CR-09)
 	}
 }
 
@@ -1025,7 +1026,7 @@ func (c *BLEClient) Network(n BLENetwork) ([]byte, error) {
 // Ack reads the responder's acknowledgement of the network.
 func (c *BLEClient) Ack(msg []byte) error {
 	f, err := c.read(msg, bleAck)
-	if err != nil || !sized(f, -1) {
+	if err != nil || c.r2i == nil || !sized(f, -1) {
 		return ErrRefused
 	}
 	body, err := c.r2i.open(bleAck, f[0])

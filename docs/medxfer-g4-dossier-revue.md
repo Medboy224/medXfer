@@ -96,6 +96,8 @@ Les noms des appareils ne circulent qu'après la confirmation : A envoie le sien
 - **Destruction :** après 3 essais ratés, le PIN est détruit et un nouveau est affiché.
 - **Délai :** après une série de 3 PIN détruits d'affilée, un délai de 30 s s'applique, doublé à chaque série et plafonné à 10 min. Un appairage réussi le remet à zéro (`PAIR-04`, D5).
 - **Arrêt :** après **2 séries** de 3 PIN détruits d'affilée, le PIN est verrouillé et l'attente du répondant s'arrête (`ErrTooManyPINs`), y compris pour un QR offert en même temps. L'utilisateur doit relancer l'appairage (#105).
+- **Borne des essais :** une attente admet au plus 18 essais commencés. Ils sont comptés dès `begin`, ce qui fait tenir la borne même quand plusieurs connexions essaient à la fois.
+- **Ordre du refus :** sur un essai refusé, `pair_reject` part avant la fin de l'essai. La destruction du PIN, le tirage du suivant et son affichage ne retardent donc pas la réponse, et un PIN factice répond dans le même temps (#283).
 - **Aucun essai disponible** (PIN épuisé, délai en cours, PIN déjà utilisé, PIN expiré) : le répondant **joue l'échange sur un PIN factice** tiré au hasard. L'initiateur reçoit `pair_pin_reply` puis `pair_reject`, exactement comme pour un mauvais PIN (`PAIR-07`).
 - **Refus immédiats, sans essai compté :** une suite inconnue, ou un PIN qui n'est pas offert sur cette écoute. Ils ne révèlent rien du PIN.
 
@@ -109,7 +111,11 @@ Une attente du répondant (un `xfer pair --pin`, un `xfer send --pin`, ou un « 
 
 Ces ajouts n'apportent **aucune cryptographie** : ce sont des messages dans un canal TLS déjà établi, avant ou après le PAKE inchangé.
 
-- **PIN à la demande** (`PAIR-11`) : A envoie `pair_pin_wanted` ; B affiche un PIN et répond `pair_pin_ready` ; l'échange P2 suit sur la **même** connexion, à partir de `pair_pin`. Tant que le PIN est valable, chaque nouvelle demande reçoit le même PIN, avec ses essais et ses délais : la borne du §3.5 ne change pas. Après les 2 séries de PIN détruits, aucune demande ne fait plus tirer de PIN tant que l'utilisateur ne relance pas.
+- **PIN à la demande** (`PAIR-11`) : A envoie `pair_pin_wanted` ; B affiche un PIN et répond `pair_pin_ready` ; l'échange P2 suit sur la **même** connexion, à partir de `pair_pin`. Tant que le PIN est valable, chaque nouvelle demande reçoit le même PIN, avec ses essais et ses délais. Après les 2 séries de PIN détruits, aucune demande ne fait plus tirer de PIN tant que l'utilisateur ne relance pas.
+  - **La borne tient d'un PIN à l'autre** (#283) : quand un PIN expire ou est refusé, ses essais, ses séries et son délai passent au suivant. Avant, chaque PIN neuf repartait de zéro : 8 essais, 2 minutes d'attente, et ainsi de suite, soit environ 240 essais par heure. Seuls un appairage réussi ou un nouvel affichage par l'utilisateur remettent le compte à zéro.
+  - **Demandes sans réponse** (décision G3) : après 3 PIN tirés à la demande puis refusés ou laissés expirer sans aucun essai, plus aucun PIN n'est tiré à la demande, par TLS comme par BLE, jusqu'à ce que l'utilisateur en affiche un.
+  - **Pendant un transfert** (décision G2) : une demande est refusée sans rien afficher. Le demandeur reçoit le refus neutre d'un PIN indisponible, qui ne dit pas qu'un transfert a lieu.
+  - **Attentes de saisie :** 2 connexions au plus attendent à la fois que le PIN soit tapé. Chacune garde une place de la porte d'admission (`LIM-01`) jusqu'à 2 minutes.
 - **Confiance mutuelle** (`PAIR-09`, `PAIR-10`) : dans une session authentifiée par P1, P2 ou P3, `trust_offer` → `trust_accept` (ou `trust_decline`) → `trust_commit`. Chaque côté n'écrit la clé de l'autre qu'après son propre oui : l'offrant à l'envoi du commit, l'autre à sa réception. Un `trust_accept` ou un `trust_commit` non sollicité est ignoré. Le chemin P3 exige en plus que chaque côté déclare, à chaque session, avoir l'autre dans sa liste (`trusts_you`).
 
 ### 3.7 Chemin par BLE (jalon J6d, bible §6.6)

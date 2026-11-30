@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -236,6 +237,44 @@ func TestPINThroughARelayFails(t *testing.T) {
 	}
 	if initiator.Trust.Contains(relay.Identity.Fingerprint) || responder.Trust.Contains(relay.Identity.Fingerprint) {
 		t.Fatal("the relay is trusted")
+	}
+}
+
+// PAIR-07, #283 (3b): the refusal of a wrong PIN goes out before the attempt ends. Ending it
+// may destroy the PIN, draw another and show it, which a decoy does not do: the time of the
+// refusal told a counted attempt from a decoy. Here the screen holds the new PIN.
+func TestRefusalGoesBeforeTheNextPIN(t *testing.T) {
+	responder := device(t, "pc")
+	first := make(chan string, 1)
+	hold := make(chan struct{})
+	defer close(hold)
+	var shows atomic.Int32
+	p, err := NewPIN(PINConfig{Attempts: 1, Show: func(code string, _ time.Time) {
+		if shows.Add(1) == 1 {
+			first <- code // the first PIN shows at once
+			return
+		}
+		<-hold // the next one takes the screen's time
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	responder.PIN = p
+	serve(ln, nil, responder)
+	code := <-first
+	// A guesser that sends its confirmation anyway, and times the refusal.
+	start := time.Now()
+	got := rawPIN(t, ln.Addr().String(), device(t, "attacker"), wrong(code), true)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the refusal came after %v: it waited for the next PIN to be shown", took.Round(time.Second))
+	}
+	if len(got) == 0 || got[len(got)-1].Type != TypeReject {
+		t.Fatalf("got %+v, want pair_pin_reply then pair_reject", got)
 	}
 }
 

@@ -14,14 +14,19 @@ import (
 // Defaults of the PIN path (bible §6.2 and §6.4, decisions D4 and D5 of the J5 plan; all are
 // parameters, rule R4).
 const (
-	PINDigits      = 6
-	PINAttempts    = 3                // PAIR-04
-	PINDelay       = 30 * time.Second // after PINAttempts PINs destroyed in a row (D5)
-	PINMaxDelay    = 10 * time.Minute
-	PINMaxSeries   = 2 // series of PINs destroyed in a row before the wait stops (#105)
-	minPINDigits   = 6
-	maxPINDigits   = 8
-	pinDestroyedIn = 3 // PINs destroyed in a row before a delay (PAIR-04)
+	PINDigits    = 6
+	PINAttempts  = 3                // PAIR-04
+	PINDelay     = 30 * time.Second // after PINAttempts PINs destroyed in a row (D5)
+	PINMaxDelay  = 10 * time.Minute
+	PINMaxSeries = 2 // series of PINs destroyed in a row before the wait stops (#105)
+	// PINs on demand (PINOnDemand): the demands left unanswered in a row that pause the drawing
+	// until the user shows a PIN (decision G3 of the G4 plan), and the connections that may wait
+	// at once for a PIN to be typed, each holding a place of the admission gate (LIM-01).
+	PINMaxUnanswered = 3
+	PINMaxWaiting    = 2
+	minPINDigits     = 6
+	maxPINDigits     = 8
+	pinDestroyedIn   = 3 // PINs destroyed in a row before a delay (PAIR-04)
 )
 
 // ErrBadPIN: the PIN typed is not 6 to 8 digits. It is a local error: nothing was sent.
@@ -39,8 +44,13 @@ type PINConfig struct {
 	Delay    time.Duration // PINDelay, doubled at each new series, up to MaxDelay
 	MaxDelay time.Duration // PINMaxDelay
 	// MaxSeries is how many series of PINs destroyed in a row stop the wait: PINMaxSeries
-	// by default, negative for no limit.
+	// by default, negative for no limit. It also bounds the attempts, MaxSeries × 3 ×
+	// Attempts, carried from a PIN on demand to the next.
 	MaxSeries int
+	// MaxUnanswered and MaxWaiting bound the PINs on demand: PINMaxUnanswered and
+	// PINMaxWaiting by default.
+	MaxUnanswered int
+	MaxWaiting    int
 	// Show is called with each new PIN and when it expires; with "" when no PIN is valid,
 	// expires then being when the next one appears, or zero once the PIN is stopped
 	// (ErrTooManyPINs). Calls come one at a time, from any goroutine. The PIN is for the
@@ -65,11 +75,21 @@ type PIN struct {
 	failed    int       // attempts on code that did not pair
 	destroyed int       // PINs destroyed in a row
 	delay     time.Duration
+	begun     int  // attempts begun since the last pairing, carried by PINOnDemand (PAIR-04)
+	tried     bool // an attempt was begun on this PIN
 	redraw    *time.Timer
 	paired    bool
 	closed    bool
-	stopped   chan struct{} // closed when MaxSeries series were destroyed (ErrTooManyPINs)
+	stopped   chan struct{} // closed when the attempts are over (ErrTooManyPINs)
 	changes   uint64        // numbers the changes to show, in the order they happen
+}
+
+// pinCarry is what a PIN on demand hands the next one when it expires or is closed without a
+// pairing (#283): its attempts, its series and its delay. Each PIN starting from zero gave a
+// guesser 8 attempts every 2 minutes, without end.
+type pinCarry struct {
+	begun, destroyed int
+	delay            time.Duration
 }
 
 // nextShowLocked numbers a change to show; p.mu is held, so the numbers follow the changes.
@@ -79,12 +99,12 @@ func (p *PIN) nextShowLocked() uint64 {
 }
 
 // NewPIN draws the first PIN and shows it.
-func NewPIN(c PINConfig) (*PIN, error) {
+func NewPIN(c PINConfig) (*PIN, error) { return startPIN(c, pinCarry{}) }
+
+// withDefaults is c with its zero values replaced by the defaults.
+func (c PINConfig) withDefaults() PINConfig {
 	if c.Digits == 0 {
 		c.Digits = PINDigits
-	}
-	if c.Digits < minPINDigits || c.Digits > maxPINDigits {
-		return nil, ErrBadPIN
 	}
 	if c.TTL <= 0 {
 		c.TTL = TTL
@@ -101,10 +121,37 @@ func NewPIN(c PINConfig) (*PIN, error) {
 	if c.MaxSeries == 0 {
 		c.MaxSeries = PINMaxSeries
 	}
+	if c.MaxUnanswered <= 0 {
+		c.MaxUnanswered = PINMaxUnanswered
+	}
+	if c.MaxWaiting <= 0 {
+		c.MaxWaiting = PINMaxWaiting
+	}
 	if c.Rand == nil {
 		c.Rand = rand.Reader
 	}
-	p := &PIN{cfg: c, delay: c.Delay, stopped: make(chan struct{})}
+	return c
+}
+
+// maxAttempts is how many attempts a wait admits, PIN after PIN: MaxSeries series of 3 PINs of
+// Attempts each (bible §6.4, 18 by default). 0: no bound.
+func (c PINConfig) maxAttempts() int {
+	if c.MaxSeries <= 0 {
+		return 0
+	}
+	return c.MaxSeries * pinDestroyedIn * c.Attempts
+}
+
+// startPIN draws a PIN that goes on from carry, and shows it.
+func startPIN(c PINConfig, carry pinCarry) (*PIN, error) {
+	c = c.withDefaults()
+	if c.Digits < minPINDigits || c.Digits > maxPINDigits {
+		return nil, ErrBadPIN
+	}
+	p := &PIN{cfg: c, delay: c.Delay, stopped: make(chan struct{}), begun: carry.begun, destroyed: carry.destroyed}
+	if carry.delay > 0 {
+		p.delay = carry.delay
+	}
 	p.mu.Lock()
 	err := p.drawLocked()
 	code, exp, n := string(p.code), p.expires, p.nextShowLocked()
@@ -169,7 +216,12 @@ func (p *PIN) begin() (code []byte, ok bool) {
 	if p.closed || p.paired || p.code == nil || !time.Now().Before(p.expires) || p.reserved >= p.cfg.Attempts {
 		return nil, false
 	}
+	if most := p.cfg.maxAttempts(); most > 0 && p.begun >= most { // counted when begun: a bound no wait passes
+		return nil, false
+	}
 	p.reserved++
+	p.begun++
+	p.tried = true
 	return append([]byte(nil), p.code...), true
 }
 
@@ -180,12 +232,20 @@ func (p *PIN) begin() (code []byte, ok bool) {
 func (p *PIN) end(paired bool) {
 	p.mu.Lock()
 	if paired {
-		p.paired, p.code, p.destroyed, p.delay = true, nil, 0, p.cfg.Delay
+		p.paired, p.code, p.destroyed, p.delay, p.begun = true, nil, 0, p.cfg.Delay, 0
 		p.mu.Unlock()
 		return
 	}
 	p.failed++
-	if p.closed || p.failed < p.cfg.Attempts {
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	if most := p.cfg.maxAttempts(); most > 0 && p.begun >= most {
+		p.stopLocked() // the attempts of the wait are over, PIN after PIN (#283)
+		return
+	}
+	if p.failed < p.cfg.Attempts {
 		p.mu.Unlock()
 		return
 	}
@@ -201,11 +261,7 @@ func (p *PIN) end(paired bool) {
 		return
 	}
 	if p.cfg.MaxSeries > 0 && p.destroyed/pinDestroyedIn >= p.cfg.MaxSeries {
-		p.closed = true
-		close(p.stopped)
-		n := p.nextShowLocked()
-		p.mu.Unlock()
-		p.show(n, "", time.Time{})
+		p.stopLocked()
 		return
 	}
 	wait := p.delay
@@ -216,6 +272,35 @@ func (p *PIN) end(paired bool) {
 	n := p.nextShowLocked()
 	p.mu.Unlock()
 	p.show(n, "", exp)
+}
+
+// stopLocked ends the wait (ErrTooManyPINs, #105): no PIN any more. It unlocks p.mu.
+func (p *PIN) stopLocked() {
+	p.closed, p.code = true, nil
+	close(p.stopped)
+	n := p.nextShowLocked()
+	p.mu.Unlock()
+	p.show(n, "", time.Time{})
+}
+
+// handOver closes p and says what the next PIN on demand takes from it: nothing after a
+// pairing; whether anyone tried it; and whether its attempts were over (ErrTooManyPINs).
+func (p *PIN) handOver() (carry pinCarry, paired, tried, stopped bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.stopped:
+		stopped = true
+	default:
+	}
+	p.closed, p.code = true, nil
+	if p.redraw != nil {
+		p.redraw.Stop()
+	}
+	if p.paired {
+		return pinCarry{}, true, true, stopped
+	}
+	return pinCarry{begun: p.begun, destroyed: p.destroyed, delay: p.delay}, false, p.tried, stopped
 }
 
 func (p *PIN) redrawAfterDelay() {
