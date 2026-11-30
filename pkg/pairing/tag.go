@@ -97,14 +97,15 @@ func AnnounceTags(store *identity.TrustStore, self *identity.Identity, now time.
 	return tags
 }
 
-// padLabel names the key of the completing tags among the keys drawn from the device's.
-const padLabel = "medXfer-pad-v1"
+// padLabel names the key of the completing tags among the keys of the local secret.
+const padLabel = "medXfer-pad-v2"
 
-// padKeyOf is the key of self's completing tags. Drawn from its private key, it is secret and the
-// same at every launch: a restart within a period changes no tag, so the tags that stay are not
-// told apart as the real ones. Without it, a key of this call only.
+// padKeyOf is the key of self's completing tags (K_pad). Drawn from its local secret (ID-07),
+// never from its signing key (decision A4), it is secret and the same at every launch: a restart
+// within a period changes no tag, so the tags that stay are not told apart as the real ones.
+// Without it, a key of this call only.
 func padKeyOf(self *identity.Identity) []byte {
-	if k, err := self.DerivedKey(padLabel); err == nil {
+	if k := self.LocalKey(padLabel); k != nil {
 		return k
 	}
 	k := make([]byte, tagKeySize)
