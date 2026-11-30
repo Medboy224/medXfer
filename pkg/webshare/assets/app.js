@@ -372,13 +372,17 @@
             done += r.data.received - offset;
             offset = r.data.received;
           } else if (r && r.status === 409) {
-            status(t('cancelled')); // the host cancelled
+            status(t(r.data.state === 'failed' ? 'failed' : 'cancelled')); // the host cancelled
+            return;
+          } else if (r && r.status === 500 && r.data.error === 'write_failed') {
+            status(t('failed')); // the host's disk: sending again would not help
             return;
           } else {
             if (++misses > 5) { status(t('failed')); return; }
             status(t('lost'));
             await sleep(1000 * misses);
             const s = await state(sending.ticket).catch(() => null);
+            if (s && s.state === 'failed') { status(t('failed')); return; }
             if (s && s.files && s.files[i]) {
               done += s.files[i].received - offset;
               offset = s.files[i].received;

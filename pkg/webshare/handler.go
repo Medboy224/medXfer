@@ -23,6 +23,10 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-sr
 // maxJSON bounds a request's JSON body (WEB-08).
 const maxJSON = 16 << 10
 
+// bodyWait bounds the reading of a JSON body: a body that stops coming holds its connection
+// that long at most (WEB-08, H-10; a parameter, rule R4).
+var bodyWait = 10 * time.Second
+
 func (s *Session) handler() http.Handler {
 	mux := http.NewServeMux()
 	page, _ := fs.Sub(assets, "assets")
@@ -91,16 +95,33 @@ func (s *Session) allowIP(r *http.Request) bool {
 	if !s.opts.PinIP {
 		return true
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
+	host := remoteHost(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.guestIP == "" {
 		s.guestIP = host
 	}
 	return s.guestIP == host
+}
+
+// pinnedIP is allowIP for a request that carries no token: it pins nothing, and with PinIP lets
+// in the address already pinned only.
+func (s *Session) pinnedIP(r *http.Request) bool {
+	if !s.opts.PinIP {
+		return true
+	}
+	host := remoteHost(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.guestIP != "" && s.guestIP == host
+}
+
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // handleUnlock gives the token for the PIN (WEB-03): MaxPINTries per session, not per address,
@@ -169,6 +190,7 @@ func (s *Session) handleItem(w http.ResponseWriter, r *http.Request) {
 
 // decode reads a JSON body: 413 beyond limit (WEB-08), 400 when it is not JSON.
 func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyWait))
 	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(v)
 	var tooBig *http.MaxBytesError
 	switch {
