@@ -123,8 +123,10 @@ func validInstance(name string) bool {
 }
 
 // What one browse keeps (M-14): a few dozen devices, each seen a few times, fit; a flood of
-// announcements grows nothing. One address gives maxPerAddress sightings at most (a device
-// announces one name; its tags change once in a browse at most), so that it crowds out no other.
+// announcements grows nothing. A beacon's address is the one its packet came from: it gives
+// maxPerAddress sightings at most (a device announces one name; its tags change once in a
+// browse at most), so that it crowds out no other. An mDNS answer names its address itself:
+// bounded by it, 4 answers naming a device's address would hide that device.
 const (
 	maxSightings  = 256
 	maxPerAddress = 4
@@ -133,15 +135,16 @@ const (
 // sightings collects what one discoverer sees, within the bounds above; a repeated sighting
 // counts once.
 type sightings struct {
-	list   []Found
-	seen   map[string]bool
-	byAddr map[string]int
+	perAddress int // 0: no bound by address
+	list       []Found
+	seen       map[string]bool
+	byAddr     map[string]int
 }
 
 func (s *sightings) add(f Found) {
 	addr := f.IP.String()
 	key := strings.Join(append([]string{f.Instance, addr, itoa(f.Port), f.Role}, f.Tags...), "\x00")
-	if s.seen[key] || len(s.list) >= maxSightings || s.byAddr[addr] >= maxPerAddress {
+	if s.seen[key] || len(s.list) >= maxSightings || s.perAddress > 0 && s.byAddr[addr] >= s.perAddress {
 		return
 	}
 	if s.seen == nil {

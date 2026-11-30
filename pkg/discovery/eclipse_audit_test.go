@@ -49,7 +49,7 @@ func TestUnsafeInstanceNamesAreLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen fixedDiscoverer
-	for i, name := range []string{"Laptop (trusted)", "medXfer-\x1b[2J", "medXfer-‮ab", "medXfer\nab", strings.Repeat("a", 64)} {
+	for i, name := range []string{"Laptop (trusted)", "medXfer-\x1b[2J", "medXfer-\u202eab", "medXfer\nab", strings.Repeat("a", 64)} {
 		seen = append(seen, Found{Instance: name, IP: net.IPv4(192, 0, 2, byte(10+i)), Port: 18887, Via: "beacon"})
 	}
 	seen = append(seen, Found{Instance: "medXfer-ab12", IP: net.IPv4(192, 0, 2, 99), Port: 18887, Via: "beacon"})
@@ -91,6 +91,21 @@ func TestBeaconFloodIsBounded(t *testing.T) {
 	}
 	if !slices.ContainsFunc(found, func(f Found) bool { return f.Instance == "medXfer-ab12" }) {
 		t.Fatalf("the device's own beacon is lost: %+v", found)
+	}
+}
+
+// An mDNS answer names its address itself: four answers naming a device's address must not
+// make its own answer dropped. Only the beacons, whose address is their packet's, are bounded
+// by it.
+func TestMDNSAnswersAreNotBoundByTheAddressTheyName(t *testing.T) {
+	device := net.IPv4(192, 0, 2, 50)
+	var mdns sightings
+	for i := range 5 {
+		mdns.add(Found{Instance: fmt.Sprintf("medXfer-%04x", i), IP: device, Port: 18887, Via: "mdns"})
+	}
+	mdns.add(Found{Instance: "medXfer-ab12", IP: device, Port: 18887, Via: "mdns"})
+	if !slices.ContainsFunc(mdns.list, func(f Found) bool { return f.Instance == "medXfer-ab12" }) {
+		t.Fatalf("the device's own answer is dropped: %+v", mdns.list)
 	}
 }
 

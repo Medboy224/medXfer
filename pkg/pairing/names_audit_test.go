@@ -21,7 +21,7 @@ func unclean(name string) bool {
 // the result shows it, xfer prints it, and the trust negotiation records it as the alias.
 func TestReceivedNamesAreCleaned(t *testing.T) {
 	t.Run("QR code and mutual trust", func(t *testing.T) {
-		shower, scanner := device(t, "pc\x1b[2J‮evil"), device(t, "phone\x1b]0;x\x07⁦")
+		shower, scanner := device(t, "pc\x1b[2J\u202eevil"), device(t, "phone\x1b]0;x\x07\u2066")
 		shower.OfferTrust, scanner.OfferTrust = true, true
 		ln, inv, u := listen(t, shower, TTL)
 		done := serve(ln, inv, shower)
@@ -43,7 +43,7 @@ func TestReceivedNamesAreCleaned(t *testing.T) {
 		}
 	})
 	t.Run("PIN", func(t *testing.T) {
-		responder, initiator := device(t, "pc\x1b[31m"), device(t, "phone‮")
+		responder, initiator := device(t, "pc\x1b[31m"), device(t, "phone\u202e")
 		addr, _, code, done := servePIN(t, responder, PINConfig{})
 		r, err := JoinPIN(context.Background(), addr, FormatPIN(code), initiator)
 		if err != nil {

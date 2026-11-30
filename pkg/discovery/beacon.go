@@ -96,7 +96,7 @@ func (b beaconDiscoverer) Browse(ctx context.Context, timeout time.Duration) ([]
 	// A cancel ends the wait at once; the watch itself ends with Browse (§3.7, #156).
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
 	defer stop()
-	var found sightings
+	found := sightings{perAddress: maxPerAddress}
 	buf := make([]byte, beaconReadSize)
 	for {
 		n, src, err := conn.ReadFromUDP(buf)
