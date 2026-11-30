@@ -95,16 +95,33 @@ func (s *Session) allowIP(r *http.Request) bool {
 	if !s.opts.PinIP {
 		return true
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
+	host := remoteHost(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.guestIP == "" {
 		s.guestIP = host
 	}
 	return s.guestIP == host
+}
+
+// pinnedIP is allowIP for a request that carries no token: it pins nothing, and with PinIP lets
+// in the address already pinned only.
+func (s *Session) pinnedIP(r *http.Request) bool {
+	if !s.opts.PinIP {
+		return true
+	}
+	host := remoteHost(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.guestIP != "" && s.guestIP == host
+}
+
+func remoteHost(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // handleUnlock gives the token for the PIN (WEB-03): MaxPINTries per session, not per address,

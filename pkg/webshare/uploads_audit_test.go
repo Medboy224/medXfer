@@ -168,3 +168,30 @@ func TestAcceptedUploadHoldsNoFileOpen(t *testing.T) {
 		t.Fatalf("f000.bin: %q", data)
 	}
 }
+
+// Security review of lot W: a part file is opened again for each chunk (H-11). One replaced
+// between two chunks is neither written into nor removed: the upload fails.
+func TestReplacedPartFileIsLeftAlone(t *testing.T) {
+	dir := t.TempDir()
+	s, g, _ := startGuest(t, Options{ReceiveDir: dir})
+	ticket := uploadAccepted(t, s, g, UploadFile{"a.bin", 4})
+	if code, m := g.chunk(ticket, 0, 0, []byte("ab")); code != http.StatusOK {
+		t.Fatalf("the first chunk: %d %v", code, m)
+	}
+	part := filepath.Join(dir, ".medxfer-"+ticket+"-0.part")
+	if err := os.Remove(part); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(part, []byte("another's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, m := g.chunk(ticket, 0, 2, []byte("cd")); code != http.StatusInternalServerError {
+		t.Fatalf("a chunk into a replaced part file: %d %v; want 500", code, m)
+	}
+	if got, _ := os.ReadFile(part); string(got) != "another's" {
+		t.Fatalf("the file put in its place: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.bin")); err == nil {
+		t.Fatal("a.bin was made from a file this upload did not make")
+	}
+}

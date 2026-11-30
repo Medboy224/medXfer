@@ -120,10 +120,10 @@ type upFile struct {
 	Name     string // the base name kept (WEB-07)
 	Size     int64
 	received int64
-	part     string   // the part file, while it comes
-	made     bool     // the part file exists, made by this upload
-	f        *os.File // open while one of its chunks is written: never all at once (H-11)
-	final    string   // the name it got once complete
+	part     string      // the part file, while it comes
+	made     os.FileInfo // the part file as this upload made it; nil until its first chunk
+	f        *os.File    // open while one of its chunks is written: never all at once (H-11)
+	final    string      // the name it got once complete
 }
 
 // UploadFile is an announced file, as the host sees it.
@@ -285,18 +285,29 @@ func (s *Session) Answer(ticket string, accept bool) error {
 }
 
 // openPart opens f's part file to write its next chunk: made by its first one (never a file
-// already there), opened again by the others.
+// already there), opened again by the others, and then only if it is still the file it made.
 func (s *Session) openPart(f *upFile) error {
 	flag := os.O_WRONLY
-	if !f.made {
+	if f.made == nil {
 		flag |= os.O_CREATE | os.O_EXCL
 	}
 	file, err := os.OpenFile(f.part, flag, 0o644)
 	if err != nil {
 		return err
 	}
-	f.made = true
-	if _, err := file.Seek(f.received, io.SeekStart); err != nil {
+	fi, err := file.Stat()
+	switch {
+	case err != nil:
+	case f.made == nil:
+		f.made = fi
+	case !os.SameFile(fi, f.made):
+		f.made = nil // not this upload's any more: drop leaves it
+		err = fmt.Errorf("webshare: %s is no longer the file this upload made", f.part)
+	}
+	if err == nil {
+		_, err = file.Seek(f.received, io.SeekStart)
+	}
+	if err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -336,14 +347,14 @@ func (s *Session) CancelUpload(ticket string) error {
 	return nil
 }
 
-// drop closes and removes the part files of an upload. Its lock is held.
+// drop closes and removes the part files of an upload, those it made only. Its lock is held.
 func (s *Session) drop(up *upload) {
 	for _, f := range up.files {
 		if f.f != nil {
 			_ = f.f.Close()
 			f.f = nil
 		}
-		if f.part != "" && f.final == "" {
+		if f.made != nil && f.final == "" {
 			_ = os.Remove(f.part)
 		}
 	}

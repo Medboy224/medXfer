@@ -61,6 +61,18 @@ func TestDownloadLinkKeepsThePinnedAddress(t *testing.T) {
 	}
 }
 
+// WEB-09: a link pins no address, a known one or not: only an authenticated request does. A
+// GET /dl/ with any key, which needs no token, must not keep the guest out.
+func TestUnknownLinkPinsNoAddress(t *testing.T) {
+	s, _, _ := startGuest(t, Options{Paths: []string{offered(t)}, PinIP: true})
+	if w := request(s, "192.0.2.66", "GET", "/dl/0123456789abcdef", false); w.Code != http.StatusNotFound {
+		t.Fatalf("an unknown link: %d; want 404", w.Code)
+	}
+	if w := request(s, "192.0.2.10", "GET", "/api/items", true); w.Code != http.StatusOK {
+		t.Fatalf("the guest, after an unknown link from another address: %d; want 200", w.Code)
+	}
+}
+
 // H-10: the links alive at once are bounded: a guest asking again and again no longer grows
 // the table, walked at each request, without end. The newest link works.
 func TestLinksAreBounded(t *testing.T) {

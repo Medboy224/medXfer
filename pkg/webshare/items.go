@@ -131,18 +131,19 @@ func (s *Session) handleLink(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDownload: GET /dl/{key}, the link's item. A link carries no token, but keeps the
-// guest's address with PinIP (WEB-09, CR-07): the request that made it pinned that address.
+// guest's address with PinIP (WEB-09, CR-07): the request that made it pinned that address,
+// and this one, unauthenticated, pins none.
 func (s *Session) handleDownload(w http.ResponseWriter, r *http.Request) {
-	if !s.allowIP(r) {
-		writeError(w, http.StatusForbidden, "forbidden")
-		return
-	}
 	s.mu.Lock()
 	l, ok := s.links[r.PathValue("key")]
 	expired := s.now().After(l.expires)
 	s.mu.Unlock()
 	if !ok || expired {
 		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if !s.pinnedIP(r) {
+		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	it, ok := s.item(l.item)
