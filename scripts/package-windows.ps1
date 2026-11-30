@@ -22,6 +22,9 @@ $release = Join-Path $root "app\build\windows\x64\runner\Release"
 Remove-Item -Recurse -Force $release -ErrorAction SilentlyContinue
 Push-Location (Join-Path $root "app")
 try {
+    # The Dart packages of pubspec.lock, and no other version (lot C of the audit, H-21).
+    flutter pub get --enforce-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "flutter pub get --enforce-lockfile failed: pubspec.lock does not match" }
     flutter build windows --release
     if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed" }
 } finally { Pop-Location }

@@ -26,11 +26,19 @@ $bytes = New-Object byte[] 24
 $password = [Convert]::ToBase64String($bytes) -replace '[+/=]', ''
 
 New-Item -ItemType Directory -Force (Split-Path -Parent $KeyStore) | Out-Null
-& $keytool -genkeypair -v -keystore $KeyStore -storetype PKCS12 -alias $Alias `
-    -keyalg RSA -keysize 3072 -validity 10000 `
-    -storepass $password -keypass $password `
-    -dname "CN=medXfer development, O=medXfer" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
+# keytool reads the password from its environment, not from its arguments, which any process
+# of this machine may read (lot C of the audit, M-26).
+$env:MEDXFER_DEV_KEY_PASSWORD = $password
+try {
+    & $keytool -genkeypair -v -keystore $KeyStore -storetype PKCS12 -alias $Alias `
+        -keyalg RSA -keysize 3072 -validity 10000 `
+        -storepass:env MEDXFER_DEV_KEY_PASSWORD -keypass:env MEDXFER_DEV_KEY_PASSWORD `
+        -dname "CN=medXfer development, O=medXfer" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
+    $fingerprint = & $keytool -list -keystore $KeyStore -storepass:env MEDXFER_DEV_KEY_PASSWORD -alias $Alias | Select-String "SHA-256|SHA256"
+} finally {
+    Remove-Item Env:MEDXFER_DEV_KEY_PASSWORD -ErrorAction SilentlyContinue
+}
 
 # Gradle reads the path with forward slashes.
 @(
@@ -42,4 +50,4 @@ if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 
 "Key created: $KeyStore"
 "Settings written: $props (not committed)"
-& $keytool -list -keystore $KeyStore -storepass $password -alias $Alias | Select-String "SHA-256|SHA256"
+$fingerprint
