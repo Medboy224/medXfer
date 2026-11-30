@@ -300,8 +300,24 @@ class MainActivity : FlutterActivity() {
 
     // NEARBY_WIFI_DEVICES (Android 13 on, neverForLocation), the location before: what both the
     // local hotspot and the joining of another device's need. done gets whether it is granted.
-    private fun askHotspotPermission(done: (Boolean) -> Unit) =
-        ask(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION, done)
+    private fun hotspotPermissions(sdkInt: Int): Array<String> = if (sdkInt >= 33) {
+        arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+    } else {
+        // Android 12 ignores a fine-only request unless COARSE is requested alongside it (#378, H-17).
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+    private fun askHotspotPermission(done: (Boolean) -> Unit) {
+        val required = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        if (checkSelfPermission(required) == PackageManager.PERMISSION_GRANTED) return done(true)
+        permissionAnswer?.invoke(false)
+        permissionAnswer = { done(checkSelfPermission(required) == PackageManager.PERMISSION_GRANTED) }
+        requestPermissions(hotspotPermissions(Build.VERSION.SDK_INT), PERMISSION_REQUEST)
+    }
 
     // BLE's permissions (BLE-12): scan (without the location), advertise and connect from
     // Android 12 on; the precise location before, which the system needs to scan. done gets
@@ -391,8 +407,9 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != PERMISSION_REQUEST) return
-        permissionAnswer?.invoke(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+        val answer = permissionAnswer
         permissionAnswer = null
+        answer?.invoke(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
     }
 
     private var pendingProbe: Intent? = null

@@ -16,7 +16,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <!-- Android 12+ ignores fine-only requests without COARSE in the same grant group (#378, H-17). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32"/>
     <!-- Scanning a QR code (decision J5): the camera, never a microphone. The camera plugin
          declares RECORD_AUDIO for videos, the image picker READ_EXTERNAL_STORAGE for a gallery:
          neither is used. Storage comes with WP-B.4. -->
@@ -43,10 +45,15 @@
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
+    <!-- ID-06 (#378, H-16): disable cloud backup and device-to-device transfer for identity keys. -->
     <application
         android:label="${appLabel}"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        tools:targetApi="31">
         <service
             android:name=".MedxferService"
             android:exported="false"
