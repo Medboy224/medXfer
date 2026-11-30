@@ -103,12 +103,56 @@ type Discoverer interface {
 	Browse(ctx context.Context, timeout time.Duration) ([]Found, error)
 }
 
-// browseAll runs every discoverer at once and merges what they see (#132):
-//   - this device is left out, by the names it announces and by its addresses;
-//   - one entry per device (instance name), with one path per local network it was seen on
-//     (merge): two PCs on a cable and on the same Wi-Fi see each other by both, and the
-//     address no longer depends on which answer came last (WP-E.0: it changed from one scan
-//     to the next, 110 MB/s or 2.4).
+// maxInstanceLen bounds an instance name: a DNS label. medXfer announces "medXfer-" and 4 hex
+// digits (DISC-01).
+const maxInstanceLen = 63
+
+// validInstance reports whether name has the form of an instance name: 1 to 63 letters, digits
+// and hyphens. A name comes from anyone on the network and xfer prints it (M-5): no escape, no
+// bidi control, nothing that reads "Laptop (trusted)".
+func validInstance(name string) bool {
+	if name == "" || len(name) > maxInstanceLen {
+		return false
+	}
+	for _, r := range name {
+		if !('a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// What one browse keeps (M-14): a few dozen devices, each seen a few times, fit; a flood of
+// announcements grows nothing. One address gives maxPerAddress sightings at most (a device
+// announces one name; its tags change once in a browse at most), so that it crowds out no other.
+const (
+	maxSightings  = 256
+	maxPerAddress = 4
+)
+
+// sightings collects what one discoverer sees, within the bounds above; a repeated sighting
+// counts once.
+type sightings struct {
+	list   []Found
+	seen   map[string]bool
+	byAddr map[string]int
+}
+
+func (s *sightings) add(f Found) {
+	addr := f.IP.String()
+	key := strings.Join(append([]string{f.Instance, addr, itoa(f.Port), f.Role}, f.Tags...), "\x00")
+	if s.seen[key] || len(s.list) >= maxSightings || s.byAddr[addr] >= maxPerAddress {
+		return
+	}
+	if s.seen == nil {
+		s.seen, s.byAddr = map[string]bool{}, map[string]int{}
+	}
+	s.seen[key] = true
+	s.byAddr[addr]++
+	s.list = append(s.list, f)
+}
+
+// browseAll runs every discoverer at once and makes devices of what they see (group).
 func browseAll(ctx context.Context, ds []Discoverer, timeout time.Duration) []Found {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -124,11 +168,22 @@ func browseAll(ctx context.Context, ds []Discoverer, timeout time.Duration) []Fo
 		}(d)
 	}
 	wg.Wait()
+	return group(all)
+}
+
+// group makes the devices of the sightings (#132):
+//   - this device is left out, by the names it announces and by its addresses;
+//   - one entry per device (instance name), with one path per local network it was seen on
+//     (merge): two PCs on a cable and on the same Wi-Fi see each other by both, and the
+//     address no longer depends on which answer came last (WP-E.0: it changed from one scan
+//     to the next, 110 MB/s or 2.4);
+//   - a name is no identity (split, M-14).
+func group(all []Found) []Found {
 	byName := map[string][]Found{}
 	var order []string
 	known := len(localNets()) > 0
 	for _, f := range all {
-		if f.IP == nil || f.Port == 0 || f.Instance == "" || isSelf(f) {
+		if f.IP == nil || f.Port <= 0 || f.Port > 65535 || !validInstance(f.Instance) || isSelf(f) {
 			continue
 		}
 		// An mDNS answer may carry the address of another interface of the device (a Linux
@@ -145,7 +200,44 @@ func browseAll(ctx context.Context, ds []Discoverer, timeout time.Duration) []Fo
 	pf := newPathFinder()
 	out := make([]Found, 0, len(order))
 	for _, name := range order {
-		out = append(out, merge(byName[name], pf))
+		for _, seen := range split(byName[name], pf) {
+			out = append(out, merge(seen, pf))
+		}
+	}
+	return out
+}
+
+// split separates the sightings of one name by address when two addresses of one network carry
+// it: two devices, or one plugged in twice, each an entry of its own. A device announcing
+// another's name, even with its tags, then hides none (M-14, decision of 30 November).
+func split(seen []Found, pf *pathFinder) [][]Found {
+	byNet := map[string]string{} // local interface -> the address seen there
+	byIP := map[string][]Found{}
+	var ips []string
+	shared := false
+	for _, f := range seen {
+		ip, key := f.IP.String(), pf.iface(f.IP)
+		if other, ok := byNet[key]; ok && other != ip {
+			shared = true
+		}
+		byNet[key] = ip
+		if _, ok := byIP[ip]; !ok {
+			ips = append(ips, ip)
+		}
+		byIP[ip] = append(byIP[ip], f)
+	}
+	if !shared {
+		return [][]Found{seen}
+	}
+	slices.SortFunc(ips, func(a, b string) int {
+		if lessIP(a, b) {
+			return -1
+		}
+		return 1
+	})
+	out := make([][]Found, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, byIP[ip])
 	}
 	return out
 }

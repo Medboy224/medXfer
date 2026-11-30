@@ -49,7 +49,7 @@ func TestMergedTagsAreBounded(t *testing.T) {
 		for i := 0; i < maxTags; i++ {
 			tags = append(tags, fakeTag(1+s, i))
 		}
-		seen = append(seen, Found{Instance: "medXfer-taa01", IP: net.IPv4(192, 0, 2, byte(10+s)), Port: 18888, Role: "node", Via: "beacon", Tags: tags})
+		seen = append(seen, Found{Instance: "medXfer-taa01", IP: net.IPv4(192, 0, 2, 10), Port: 18888, Role: "node", Via: "beacon", Tags: tags})
 	}
 	got := browseAll(context.Background(), []Discoverer{seen}, time.Second)
 	if len(got) != 1 || len(got[0].Tags) != maxMergedTags {

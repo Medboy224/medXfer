@@ -6,8 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/Medboy224/medXfer/pkg/pairing"
 	"github.com/Medboy224/medXfer/pkg/session"
 )
 
@@ -18,24 +18,10 @@ import (
 // never in an announcement (DISC-06).
 
 // MaxDeviceNameLen bounds a device name, in characters.
-const MaxDeviceNameLen = 64
+const MaxDeviceNameLen = pairing.MaxDeviceNameLen
 
-// CleanDeviceName trims name and drops control and bidi formatting characters (which reverse
-// what follows them on screen); "" if nothing is left, cut to MaxDeviceNameLen characters. It is
-// applied to this device's name and to every name received from a peer (#309).
-func CleanDeviceName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return -1
-		}
-		return r
-	}, name)
-	name = strings.TrimSpace(name)
-	if r := []rune(name); len(r) > MaxDeviceNameLen {
-		name = strings.TrimSpace(string(r[:MaxDeviceNameLen]))
-	}
-	return name
-}
+// CleanDeviceName is pairing.CleanDeviceName: the pairing package reads the names of peers.
+func CleanDeviceName(name string) string { return pairing.CleanDeviceName(name) }
 
 // DefaultDeviceName is the name of a device whose user chose none.
 func DefaultDeviceName() string {
