@@ -35,6 +35,18 @@ func listedName(ts *identity.TrustStore, p discovery.Peer) string {
 	return p.DeviceName
 }
 
+// othersOf are the devices of a scan, this one left out. Two may share an address (the app and
+// xfer in Termux, on one phone): discovery gives one entry per device, each listed (#387).
+func othersOf(peers []discovery.Peer) []discovery.Peer {
+	var out []discovery.Peer
+	for _, p := range peers {
+		if !isLocalIP(p.HostIP) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // announceTagsOf gives the recognition tags a device announces, read at each announcement.
 func announceTagsOf(ts *identity.TrustStore, self *identity.Identity) func() []string {
 	return func() []string { return pairing.AnnounceTags(ts, self, time.Now()) }

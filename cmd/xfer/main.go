@@ -305,13 +305,6 @@ func handleNode() error {
 		ch  *session.Channel
 		msg session.Message
 	}
-	// A pairing accepted by the listener: the main loop makes it the active session.
-	type incomingPairing struct {
-		ch            *session.Channel
-		fp            identity.Fingerprint
-		name, ip      string
-		mutual, offer bool
-	}
 	inputChan := make(chan string)
 	msgChan := make(chan sessionMsg)
 	disconnectChan := make(chan *session.Channel)
@@ -413,128 +406,15 @@ func handleNode() error {
 	go func() {
 		control := nodeHub.Control()
 		go func() { _ = nodeHub.Serve(nodeLn) }()
-		acceptEach(control, func(c net.Conn) {
-			conn := c.(*securechan.Conn) // already secure: the hub ran the handshake
-
-			ch := session.NewChannel(conn)
-
-			if current.Load() != nil {
-				_ = ch.Send(session.Message{Type: "pair_reject", FileName: "node already paired with another device"})
-				ch.Close()
-				return
-			}
-
-			// Read incoming pairing authentication message (5s timeout)
-			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-			msg, err := readPeer(ch)
-			_ = conn.SetReadDeadline(time.Time{})
-			if err != nil {
-				ch.Close()
-				return
-			}
-
-			if msg.Type != "pair_request" && msg.Type != pairing.TypePIN && msg.Type != pairing.TypePINWanted {
-				_ = ch.Send(session.Message{Type: "pair_reject", FileName: "pair_request expected"})
-				ch.Close()
-				return
-			}
-
-			// ID-05: a trusted device's address presenting another key is refused.
-			peerFP, peerIP := ch.PeerFingerprint(), ch.RemoteIP()
-			if known, changed := keyChanged(nodeTrust, peerIP, peerFP); changed {
-				_ = ch.Send(session.Message{Type: "pair_reject", FileName: "device key changed"})
-				ch.Close()
-				fmt.Printf("\n%s\n", keyChangedAlert(known, peerIP, peerFP))
+		door := &nodeDoor{id: nodeID, trust: nodeTrust, name: myName, pin: &nodePIN, demand: pinDemand,
+			demandFrom: &demandFrom, invite: &invite, offerTrust: &offerTrustOnPair,
+			busy:   func() bool { return current.Load() != nil },
+			paired: func(p incomingPairing) { incomingChan <- p },
+			say: func(format string, a ...any) {
+				fmt.Printf(format, a...)
 				printPrompt()
-				return
-			}
-			// The pairing code, if any, is ignored (WP-3.6b). A PIN (shown, or on demand) or a QR
-			// code's secret admits a device for the session; a device of mutual trust needs
-			// neither (P3). Anything else is told to use a PIN or a QR code (PAIR-12).
-			offer, mutual := false, false
-			switch {
-			case msg.Type == pairing.TypePIN || msg.Type == pairing.TypePINWanted:
-				shown := nodePIN.Load()
-				if shown != nil && !shown.Live() {
-					shown = nil
-				}
-				var name string
-				var err error
-				if msg.Type == pairing.TypePINWanted {
-					release, ok := pinDemand.Await() // the waits for a typing are capped (CR-12)
-					if !ok {
-						_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
-						ch.Close()
-						return
-					}
-					demandFrom.Store(peerIP)
-					name, err = pairing.AnswerPINWanted(ch, conn, func() (*pairing.PIN, error) {
-						if shown != nil {
-							return shown, nil
-						}
-						return pinDemand.Get()
-					}, nodeID.Fingerprint)
-					release() // the typing is over: the session that may follow holds no place
-				} else {
-					pin := shown
-					if pin == nil {
-						pin = pinDemand.Current() // asked for on another connection
-					}
-					name, err = pairing.RespondPIN(ch, conn, msg, pin, nodeID.Fingerprint)
-				}
-				if errors.Is(err, pairing.ErrNoPINTyped) {
-					ch.Close()
-					return
-				}
-				if err != nil {
-					if !errors.Is(err, pairing.ErrRejected) { // else already sent, before the attempt ended
-						_ = ch.Send(session.Message{Type: pairing.TypeReject, FileName: pairing.ErrRefused.Error()}) // PAIR-07
-					}
-					ch.Close()
-					fmt.Printf("\n[-] PIN pairing attempt from %s refused.\n", peerIP)
-					printPrompt()
-					return
-				}
-				if shown == nil {
-					pinDemand.Close() // a PIN serves one pairing (PAIR-02)
-				}
-				_ = conn.SetDeadline(time.Time{})
-				msg.DeviceName = api.CleanDeviceName(name) // sent only after both confirmations (PAIR-07); #309
-				offer = shown != nil && offerTrustOnPair.Load()
-			case msg.Secret != "":
-				var ok bool
-				if offer, ok = invite.redeem(msg.Secret); !ok {
-					_ = ch.Send(session.Message{Type: "pair_reject", FileName: pairing.ErrRefused.Error()}) // PAIR-07
-					ch.Close()
-					fmt.Printf("\n[-] Pairing attempt from %s refused: wrong or expired QR code.\n", peerIP)
-					printPrompt()
-					return
-				}
-			case pairing.Mutual(nodeTrust, peerFP, msg.TrustsYou):
-				mutual = true
-			default:
-				switch {
-				case msg.TrustsYou:
-					fmt.Printf("\n[*] '%s' (%s) trusts this node, but this node no longer trusts it: it must pair by PIN.\n", msg.DeviceName, peerIP)
-				case nodeTrust.Contains(peerFP):
-					fmt.Printf("\n[*] This node trusts '%s' (%s), but it no longer trusts this node: it must pair by PIN.\n", msg.DeviceName, peerIP)
-				}
-				_ = ch.Send(session.Message{Type: "pair_reject", FileName: pairing.ErrPINRequired.Error(), Code: pairing.CodePINRequired})
-				ch.Close()
-				printPrompt()
-				return
-			}
-			_ = ch.Send(session.Message{
-				Type:       "pair_accept",
-				DeviceName: myName,
-				TrustsYou:  pairing.Declares(nodeTrust, peerFP),
-			})
-			devLabel := msg.DeviceName
-			if devLabel == "" {
-				devLabel = "Remote Node"
-			}
-			incomingChan <- incomingPairing{ch: ch, fp: peerFP, name: devLabel, ip: peerIP, mutual: mutual, offer: offer}
-		})
+			}}
+		acceptEach(control, door.serve)
 	}()
 
 	printPrompt = func() {
@@ -673,14 +553,7 @@ func handleNode() error {
 					fmt.Println("[-] Discovery error:", err)
 					break
 				}
-				lastScannedPeers = nil
-				seenIPs := make(map[string]bool)
-				for _, p := range peers {
-					if !isLocalIP(p.HostIP) && !seenIPs[p.HostIP] {
-						seenIPs[p.HostIP] = true
-						lastScannedPeers = append(lastScannedPeers, p)
-					}
-				}
+				lastScannedPeers = othersOf(peers)
 				if len(lastScannedPeers) == 0 {
 					fmt.Println("  (No other devices discovered on Wi-Fi)")
 				} else {
@@ -722,7 +595,7 @@ func handleNode() error {
 							break
 						}
 						offerTrustOnPair.Store(wantTrust)
-						nodePIN.Store(p)
+						replacePIN(&nodePIN, p)
 						pinDemand.Reset() // the user pairs again: PINs on demand may be drawn again (#105)
 					}
 					if show {
@@ -1688,10 +1561,8 @@ func selectOneShotSender() *discovery.Peer {
 			fmt.Printf("[-] Discovery error: %v\n", err)
 		}
 		var senders []discovery.Peer
-		seenIPs := make(map[string]bool)
-		for _, p := range peers {
-			if p.Role == "sender" && p.Offer != nil && !isLocalIP(p.HostIP) && !seenIPs[p.HostIP] {
-				seenIPs[p.HostIP] = true
+		for _, p := range othersOf(peers) {
+			if p.Role == "sender" && p.Offer != nil {
 				senders = append(senders, p)
 			}
 		}
