@@ -56,7 +56,7 @@ Chaque PR touche `pkg/pairing`, et a donc sa revue de sécurité (`/security-rev
 |---|---|---|
 | **G4-1 : BLE, version 2** | Constat 1 ; 3c et 3d pour le chemin BLE (`CI = lv_cat("medXfer-ble-pair-v2", suite, suffixe de I)`, le suffixe que R montre avec la demande ; celui de R n'est pas lié, car le chemin du PIN peut s'ouvrir sans `hello`, `pkg/api/ble.go:371`) ; 3e, une garde sur `Trusted` ; 3a, `Verify` toujours calculé ; G1. Bible §6.6, dossier §3.7. | même défi deux fois, aucune étiquette commune (3 en commun avec 3 appareils de confiance sur l'ancien code) ; un relais qui change un suffixe casse la confirmation ; second appel à `Trusted` refusé ; message en version 1 refusé |
 | **G4-2 : le PIN à la demande** | Constat 2 ; 3b, le refus avant `end()` ; G2 ; G3. Plus, venus de l'audit du 29 novembre : CR-09 (« Refuser » libère la place BLE), CR-10 (garde de `Ack`), CR-02 (un verrou par connexion BLE dans le démon), CR-12 (attentes de saisie plafonnées, et la pause de G3 aussi sur le réseau), CR-16 (`trust_commit` à clé fausse). Bible `PAIR-04`, `PAIR-07`, `PAIR-11`, `BLE-07` ; dossier §3.4 à §3.6. | 8 essais, expiration, et ainsi de suite : arrêt à 18 (40 essais sans arrêt sur l'ancien code) ; ordre du refus et de l'appel à l'écran ; demande pendant un transfert sans PIN affiché ; 4ᵉ demande par radio après 3 refus, sans rien afficher |
-| **G4-3 : `pkg/pake` et le dossier** | 3g (G4) ; 3d pour le chemin TLS : écrit dans le dossier comme limite connue, à lier avant une seconde suite (changer le `CI` sur TLS changerait le protocole d'appairage) ; 3h ; fuzzers relancés (`FuzzRespondPIN`, `FuzzBLEReceive`, `FuzzFinish`) ; dossier daté, questions 1, 3, 9, 11, 16 et 17 mises à jour. | vecteurs B.3 et comparaison croisée toujours verts (rien ne doit changer) |
+| **G4-3 : `pkg/pake` et le dossier** | 3g (G4) ; 3d pour le chemin TLS : écrit dans le dossier comme limite connue, à lier avant une seconde suite (changer le `CI` sur TLS changerait le protocole d'appairage) ; 3h ; fuzzers relancés (`FuzzRespondPIN`, `FuzzBLEReceive`, `FuzzFinish`) ; dossier daté, questions 1, 3, 9, 11, 16 et 17 mises à jour. Plus, venus de l'audit du 29 novembre : la question 14 vérifiée ; les avis de la revue interne, présentés comme internes (§6.1 du dossier) ; le relais par BLE comme limite connue (question 19) ; CR-14 en attente de la décision A4 (question 10). | vecteurs B.3 et comparaison croisée toujours verts (rien ne doit changer) |
 
 Chaque PR reste sous 600 lignes hors tests, vérifié par `scripts/pr-size.sh`.
 
@@ -76,7 +76,7 @@ Chaque PR reste sous 600 lignes hors tests, vérifié par `scripts/pr-size.sh`.
 
 - **Le `CI` du chemin TLS :** il ne change pas, car ce serait une nouvelle version du protocole d'appairage (constat 3d, dossier).
 - **Les réponses du relecteur externe :** un lot suivra son rapport.
-- **Question 14 du dossier** (le renouvellement du mot de passe du réseau sous Windows) : non vérifiée dans #283, elle le reste.
+- **Question 14 du dossier** (le renouvellement du mot de passe du réseau sous Windows) : non vérifiée dans #283. Le plan de l'audit du 29 novembre l'a ajoutée à G4-3, qui l'a vérifiée dans le code.
 - **Le message de l'application** sur la pause des demandes par radio (G3) : côté interface, après G4-2.
 
 ## 6. Risques
