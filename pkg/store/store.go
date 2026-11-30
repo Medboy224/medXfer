@@ -46,6 +46,9 @@ var (
 	// ErrPathConflict: a component of the path exists with the wrong type (a file where a
 	// folder is needed), or leads outside the destination. Nothing is deleted (STO-11).
 	ErrPathConflict = errors.New("store: path conflict")
+	// ErrNameTooLong: the name leaves no room for the journal's suffix within the 255 bytes a
+	// file system takes (LIM-06, M-12).
+	ErrNameTooLong = errors.New("store: the name is too long to receive the file under")
 )
 
 // Key identifies what a partial file is a part of (bible §8.3): resume only what has the

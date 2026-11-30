@@ -32,9 +32,13 @@ type Place struct {
 // maxCandidates bounds the "name (N)" tried before giving up.
 const maxCandidates = 1000
 
+// maxNameLen is the longest name a file system takes, in bytes (LIM-06).
+const maxNameLen = 255
+
 // Resolve finds where the file name goes, without writing anything (#75): its own partial
 // file to resume, a free name, or a file already there that the policy skips or overwrites.
-// A partial file of another transfer is never touched (STO-09): the next name is tried.
+// A partial file of another transfer is never touched (STO-09): the next name is tried. A
+// name without room for the journal's suffix gives ErrNameTooLong.
 func Resolve(root *os.Root, name string, p Params, policy Policy) (Place, error) {
 	dir, base, ext := engine.SplitNameAndExt(name)
 	if err := checkFolders(root, dir); err != nil {
@@ -42,6 +46,9 @@ func Resolve(root *os.Root, name string, p Params, policy Policy) (Place, error)
 	}
 	for count := 0; count < maxCandidates; count++ {
 		c := engine.FormatCandidateName(dir, base, count, ext)
+		if len(path.Base(c))+len(JournalSuffix) > maxNameLen {
+			return Place{}, fmt.Errorf("%w: %s", ErrNameTooLong, path.Base(c))
+		}
 		state, err := peek(root, c, p)
 		if err != nil {
 			return Place{}, err
