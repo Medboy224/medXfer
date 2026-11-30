@@ -448,6 +448,9 @@ func (f *File) WriteChunk(i uint32, data []byte, sum [32]byte) error {
 	return nil
 }
 
+// beforeCommit runs in a background commit before it starts; tests hold the commit there.
+var beforeCommit = func() {}
+
 // CommitIfDue starts a commit once 64 MiB or 2 s are pending (STO-04), in the background:
 // the writers go on while the disk syncs. Run in the writer, the commit made receiving and
 // syncing take turns: on a hard disk the transfer got 40 MB/s where the disk writes 64 (the
@@ -491,6 +494,7 @@ func (f *File) CommitIfDue() error {
 	f.bg = done
 	f.mu.Unlock()
 	go func() {
+		beforeCommit()
 		err := f.Commit()
 		f.mu.Lock()
 		if err != nil && f.bgErr == nil {
@@ -742,6 +746,7 @@ func syncDir(root *os.Root, dir string) {
 // checked (STO-09). The receiver starts the file over (a digest that did not match).
 func (f *File) Discard() error {
 	f.markClosed()
+	_ = f.Settle() // a commit in the background could make the journal once it is removed (H-6)
 	f.closeFiles()
 	err := f.root.Remove(f.osName(PartSuffix))
 	if f.journal != nil {

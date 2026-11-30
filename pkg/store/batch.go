@@ -34,8 +34,14 @@ func NewBatch(root *os.Root) *Batch {
 }
 
 // Batchable reports whether f may join a batch: a file of its transfer's own folder received
-// in one go, which has no journal.
+// in one go, which has no journal, nor a commit in the background that could make one (H-6).
 func (f *File) Batchable() bool {
+	f.mu.Lock()
+	running := f.bg != nil
+	f.mu.Unlock()
+	if running {
+		return false
+	}
 	f.commitMu.Lock()
 	defer f.commitMu.Unlock()
 	return f.p.Owned && f.journal == nil
