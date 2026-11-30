@@ -59,9 +59,16 @@ class MediaKitAdapter extends MediaPlayer {
     ];
   }
 
+  /// Local files only: received media or playlists must never open network sockets (H-14).
+  @visibleForTesting
+  static const playerConfiguration = PlayerConfiguration(
+    title: 'medXfer',
+    protocolWhitelist: ['file'],
+  );
+
   static Player _newPlayer() {
     MediaKit.ensureInitialized(); // once, at the first video it plays: nothing at the app's start
-    return Player(configuration: const PlayerConfiguration(title: 'medXfer'));
+    return Player(configuration: playerConfiguration);
   }
 
   final Player _player;

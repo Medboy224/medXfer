@@ -53,10 +53,7 @@ class _Lib {
   String roundTrip(_StrC fn, String arg) {
     final p = arg.toNativeUtf8();
     try {
-      final r = fn(p);
-      final s = r.toDartString();
-      free(r);
-      return s;
+      return FfiCore.takeNativeString(fn(p), free);
     } finally {
       calloc.free(p);
     }
@@ -69,12 +66,46 @@ const _logEvents = bool.fromEnvironment('MEDXFER_LOG_EVENTS');
 
 /// The real core.
 class FfiCore implements Core {
-  FfiCore({String? libraryPath}) : _path = libraryPath ?? coreLibraryName();
+  FfiCore({String? libraryPath, @visibleForTesting Future<Isolate?> Function(SendPort, String)? spawnReader})
+      : _path = libraryPath ?? coreLibraryName(),
+        _spawn = spawnReader ?? _defaultSpawn;
+
+  static Future<Isolate?> _defaultSpawn(SendPort port, String path) => Isolate.spawn(_readEvents, [port, path]);
 
   final String _path;
+  final Future<Isolate?> Function(SendPort, String) _spawn;
   final _events = StreamController<CoreEvent>.broadcast();
   int _nextId = 0;
-  Isolate? _reader;
+  bool _readerActive = false;
+  Future<void>? _startingReader;
+
+  /// Frees the C string even if UTF-8 decoding throws (B1, M-23).
+  @visibleForTesting
+  static String takeNativeString(Pointer<Utf8> ptr, void Function(Pointer<Utf8>) free) {
+    if (ptr == nullptr) return '';
+    try {
+      return ptr.toDartString();
+    } finally {
+      free(ptr);
+    }
+  }
+
+  /// Decodes one event JSON object, or returns null when malformed (M-23).
+  @visibleForTesting
+  static CoreEvent? decodeEvent(String raw) {
+    try {
+      final d = jsonDecode(raw);
+      return d is Map<String, Object?> ? CoreEvent.fromJson(d) : null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  /// True only when raw decodes to the sentinel event, ignoring filenames like "core_stopped" (H-13).
+  @visibleForTesting
+  static bool isStoppedEvent(String raw) => raw.contains(CoreEvent.stopped) && decodeEvent(raw)?.name == CoreEvent.stopped;
 
   @override
   Stream<CoreEvent> get events => _events.stream;
@@ -113,27 +144,57 @@ class FfiCore implements Core {
     await Isolate.run(() => _Lib(path).stop());
   }
 
-  Future<void> _startReader() async {
-    if (_reader != null) return; // a hot restart: the reader runs already
+  Future<void> _startReader() {
+    if (_readerActive) return Future.value(); // a hot restart: the reader runs already
+    return _startingReader ??= _spawnReader();
+  }
+
+  @visibleForTesting
+  Future<void> ensureReaderStarted() => _startReader();
+
+  Future<void> _spawnReader() async {
     final port = ReceivePort();
     port.listen((msg) {
       if (msg is! List) return;
-      for (final s in msg) {
-        final e = CoreEvent.fromJson(jsonDecode(s as String) as Map<String, Object?>);
-        // Debug builds, or --dart-define=MEDXFER_LOG_EVENTS=true: each event's name in the log
-        // (logcat), the core's own log lines whole. No other data: it may name files or hold a
-        // PIN.
-        if (kDebugMode || _logEvents) {
-          debugPrint(e.name == 'log' ? 'core log: ${e.data}' : 'core event: ${e.name}${e.id == null ? '' : ' (${e.id})'}');
-        }
-        _events.add(e);
-        if (e.name == CoreEvent.stopped) {
-          port.close();
-          _reader = null;
-        }
+      if (deliverBatch(msg)) {
+        port.close();
+        _readerActive = false;
       }
     });
-    _reader = await Isolate.spawn(_readEvents, [port.sendPort, _path]);
+    try {
+      await _spawn(port.sendPort, _path);
+      _readerActive = true;
+    } catch (_) {
+      port.close();
+      rethrow;
+    } finally {
+      _startingReader = null;
+    }
+  }
+
+  /// Delivers decoded events from one batch to listeners; returns true when stopped (H-13, M-23).
+  @visibleForTesting
+  bool deliverBatch(List<Object?> msg) {
+    var stopped = false;
+    for (final s in msg) {
+      if (s is! String) continue;
+      final e = decodeEvent(s);
+      if (e == null) {
+        debugPrint('core: ignored malformed event');
+        continue;
+      }
+      // Debug builds, or --dart-define=MEDXFER_LOG_EVENTS=true: each event's name in the log
+      // (logcat), the core's own log lines whole. No other data: it may name files or hold a
+      // PIN.
+      if (kDebugMode || _logEvents) {
+        debugPrint(e.name == 'log' ? 'core log: ${e.data}' : 'core event: ${e.name}${e.id == null ? '' : ' (${e.id})'}');
+      }
+      _events.add(e);
+      if (e.name == CoreEvent.stopped) {
+        stopped = true;
+      }
+    }
+    return stopped;
   }
 
   /// The reader isolate: one blocking wait, then the rest of the queue, sent as one batch.
@@ -143,21 +204,23 @@ class FfiCore implements Core {
     String? take(int timeoutMs) {
       final p = lib.next(timeoutMs);
       if (p == nullptr) return null;
-      final s = p.toDartString();
-      lib.free(p);
-      return s;
+      try {
+        return takeNativeString(p, lib.free);
+      } on FormatException {
+        return null;
+      }
     }
 
     while (true) {
       final first = take(-1); // no limit: the core wakes us, at the latest on stop (B9)
       if (first == null) continue;
       final batch = <String>[first];
-      var stopped = first.contains('"${CoreEvent.stopped}"');
+      var stopped = isStoppedEvent(first);
       while (!stopped && batch.length < 256) {
         final s = take(0);
         if (s == null) break;
         batch.add(s);
-        stopped = s.contains('"${CoreEvent.stopped}"');
+        stopped = isStoppedEvent(s);
       }
       out.send(batch);
       if (stopped) return;
