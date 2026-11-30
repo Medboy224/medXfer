@@ -106,24 +106,33 @@ func (s *Sender) Progress() Progress {
 }
 
 // Serve answers the receiver's CHUNK_REQ on every connection of ln (the transfer's listener on
-// the device's port) until ctx ends. ln is then closed.
+// the device's port) until ctx ends. ln is then closed. Serve returns once nothing it started
+// runs any more, and closes the files.
 func (s *Sender) Serve(ctx context.Context, ln net.Listener) error {
-	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(ctx)
+	var wg, bg sync.WaitGroup // the connections; reportProgress and hashAhead
 	var connsMu sync.Mutex
 	conns := map[net.Conn]struct{}{}
+	stopped := false
 	go func() {
 		<-ctx.Done()
 		close(s.quit)
 		ln.Close()
 		connsMu.Lock()
+		stopped = true // a connection accepted from now on is closed at once (M-9)
 		for c := range conns {
 			c.Close()
 		}
 		connsMu.Unlock()
 	}()
-	go s.reportProgress(ctx)
-	go s.hashAhead(ctx)
-	defer s.closeFiles()
+	bg.Add(2)
+	go func() { defer bg.Done(); s.reportProgress(ctx) }()
+	go func() { defer bg.Done(); s.hashAhead(ctx) }()
+	defer func() {
+		cancel()
+		bg.Wait() // hashAhead may still open a file
+		s.closeFiles()
+	}()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -138,6 +147,11 @@ func (s *Sender) Serve(ctx context.Context, ln net.Listener) error {
 			continue
 		}
 		connsMu.Lock()
+		if stopped {
+			connsMu.Unlock()
+			c.Close()
+			continue
+		}
 		conns[c] = struct{}{}
 		connsMu.Unlock()
 		wg.Add(1)
@@ -185,6 +199,8 @@ func (s *Sender) serveConn(c net.Conn) {
 		free <- make([]byte, 0, frameLen)
 	}
 	ready := make(chan []byte, 1)
+	// stop: the writer failed, the preparer waits for nothing more (H-4).
+	stop := make(chan struct{})
 	go func() { // prepares the answers, in the order of the requests
 		defer close(ready)
 		limits := protocol.Limits{
@@ -206,7 +222,12 @@ func (s *Sender) serveConn(c net.Conn) {
 				}
 				return // the receiver is done with this connection
 			}
-			out := <-free
+			var out []byte
+			select {
+			case out = <-free:
+			case <-stop:
+				return
+			}
 			if h.Type == protocol.TypeDigestRequest {
 				item, err := protocol.ParseDigestRequest(p)
 				if err != nil {
@@ -220,7 +241,11 @@ func (s *Sender) serveConn(c net.Conn) {
 				}
 				out = s.chunk(out[:0], data, item, index)
 			}
-			ready <- out
+			select {
+			case ready <- out:
+			case <-stop:
+				return
+			}
 		}
 	}()
 	for out := range ready {
@@ -230,7 +255,8 @@ func (s *Sender) serveConn(c net.Conn) {
 		s.stage(StageNetWrite, start, int64(len(out)))
 		if err != nil {
 			c.Close() // ends the preparing goroutine's read
-			for range ready {
+			close(stop)
+			for range ready { // until it ends: it reads the sender's files (closeFiles)
 			}
 			return
 		}
