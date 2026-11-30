@@ -1,20 +1,42 @@
 #include "firewall.h"
 
-#include <windows.h>
 #include <netfw.h>
 #include <netlistmgr.h>
+#include <objbase.h>
 #include <oleauto.h>
 #include <shellapi.h>
 #include <wrl/client.h>
+
+#include <cwchar>
+#include <thread>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
+class ScopedBstr {
+ public:
+  explicit ScopedBstr(const std::wstring& s)
+      : value_(::SysAllocStringLen(s.data(), static_cast<UINT>(s.size()))) {}
+  ~ScopedBstr() {
+    if (value_) ::SysFreeString(value_);
+  }
+  ScopedBstr(const ScopedBstr&) = delete;
+  ScopedBstr& operator=(const ScopedBstr&) = delete;
+
+  BSTR get() const { return value_; }
+  explicit operator bool() const { return value_ != nullptr; }
+
+ private:
+  BSTR value_ = nullptr;
+};
+
 std::wstring ProgramPath() {
   std::wstring path(MAX_PATH, L'\0');
   for (;;) {
-    DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    DWORD n = ::GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (n == 0) return L"";
     if (n < path.size()) {
       path.resize(n);
       return path;
@@ -25,24 +47,32 @@ std::wstring ProgramPath() {
 
 std::string Utf8(const wchar_t* w) {
   if (!w || !*w) return "";
-  int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  int n = ::WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
   std::string out(n > 0 ? n - 1 : 0, '\0');
-  if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), n, nullptr, nullptr);
+  if (n > 1) ::WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), n, nullptr, nullptr);
   return out;
 }
 
 // A rule's program may name an environment variable (%USERPROFILE%\...).
 std::wstring Expanded(const wchar_t* s) {
-  DWORD n = ExpandEnvironmentStringsW(s, nullptr, 0);
+  if (!s || !*s) return L"";
+  DWORD n = ::ExpandEnvironmentStringsW(s, nullptr, 0);
   if (n == 0) return s;
   std::wstring out(n, L'\0');
-  ExpandEnvironmentStringsW(s, out.data(), n);
+  ::ExpandEnvironmentStringsW(s, out.data(), n);
   out.resize(n - 1);
   return out;
 }
 
 bool SamePath(const std::wstring& a, const std::wstring& b) {
-  return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+  return ::CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+bool ContainsNameCaseInsensitive(const std::vector<std::wstring>& names, const std::wstring& target) {
+  for (const auto& name : names) {
+    if (SamePath(name, target)) return true;
+  }
+  return false;
 }
 
 // The firewall's profile for a network's category.
@@ -155,27 +185,179 @@ std::vector<FirewallNetwork> FirewallStatus() {
   return out;
 }
 
-bool FirewallAllow() {
-  const std::wstring self = ProgramPath();
-  // One elevated command, one prompt: this program's inbound rules go (a « block » left by a
-  // refused prompt would win over any allow), then one rule lets it in, every protocol, every
-  // profile. netsh fails the delete when there is none to delete: the add runs all the same.
-  const std::wstring params = L"/c netsh advfirewall firewall delete rule name=all dir=in program=\"" + self +
-                              L"\" & netsh advfirewall firewall add rule name=\"medXfer\" dir=in action=allow program=\"" +
-                              self + L"\" enable=yes profile=any";
-  SHELLEXECUTEINFOW info{};
-  info.cbSize = sizeof(info);
-  info.fMask = SEE_MASK_NOCLOSEPROCESS;
-  info.lpVerb = L"runas";
-  info.lpFile = L"cmd.exe";
-  info.lpParameters = params.c_str();
-  info.nShow = SW_HIDE;
-  if (!ShellExecuteExW(&info) || !info.hProcess) {
-    return false;  // refused at the prompt (ERROR_CANCELLED), or no elevation possible
+FirewallElevationRequest BuildFirewallElevationRequest(const std::wstring& self_path) {
+  return FirewallElevationRequest{self_path, L"--allow-firewall"};
+}
+
+bool IsFirewallAllowCommand(int argc, wchar_t* const* argv) {
+  return argc == 2 && argv != nullptr && argv[1] != nullptr && std::wcscmp(argv[1], L"--allow-firewall") == 0;
+}
+
+FirewallCleanupPlan PlanFirewallCleanup(const std::vector<ExistingFirewallRule>& rules,
+                                        const std::wstring& self_path) {
+  FirewallCleanupPlan plan;
+  if (self_path.empty()) return plan;
+
+  std::vector<bool> self_inbound(rules.size(), false);
+  std::vector<std::wstring> other_names;
+  for (size_t i = 0; i < rules.size(); ++i) {
+    const ExistingFirewallRule& r = rules[i];
+    if (r.inbound && !r.app_path.empty() && SamePath(Expanded(r.app_path.c_str()), self_path)) {
+      self_inbound[i] = true;
+    } else if (!r.name.empty()) {
+      other_names.push_back(r.name);
+    }
   }
-  WaitForSingleObject(info.hProcess, 30000);
-  DWORD code = 1;
-  GetExitCodeProcess(info.hProcess, &code);
-  CloseHandle(info.hProcess);
-  return code == 0;
+
+  // Delete every exclusive inbound rule for self_path; if a rule shares its name with another
+  // program or outbound rule, disable it instead when it blocks (#376).
+  for (size_t i = 0; i < rules.size(); ++i) {
+    if (!self_inbound[i]) continue;
+    const ExistingFirewallRule& r = rules[i];
+    if (!r.name.empty() && !ContainsNameCaseInsensitive(other_names, r.name)) {
+      plan.remove_names.push_back(r.name);
+    } else if (r.enabled && !r.allow) {
+      plan.disable_indices.push_back(i);
+    }
+  }
+  return plan;
+}
+
+bool FirewallApplyAllow() {
+  const std::wstring self = ProgramPath();
+  if (self.empty()) return false;
+
+  ComPtr<INetFwPolicy2> policy;
+  ComPtr<INetFwRules> rules;
+  ComPtr<IUnknown> unknown;
+  ComPtr<IEnumVARIANT> each;
+  if (FAILED(::CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&policy))) ||
+      FAILED(policy->get_Rules(&rules)) || FAILED(rules->get__NewEnum(&unknown)) ||
+      FAILED(unknown.As(&each))) {
+    return false;
+  }
+
+  // Snapshot all rules first: mutating INetFwRules while enumerating invalidates iteration.
+  std::vector<ExistingFirewallRule> existing;
+  std::vector<ComPtr<INetFwRule>> com_rules;
+  VARIANT v;
+  ::VariantInit(&v);
+  ULONG fetched = 0;
+  while (each->Next(1, &v, &fetched) == S_OK) {
+    ComPtr<INetFwRule> rule;
+    if (v.vt == VT_DISPATCH && v.pdispVal && SUCCEEDED(v.pdispVal->QueryInterface(IID_PPV_ARGS(&rule)))) {
+      ExistingFirewallRule item;
+      BSTR name = nullptr;
+      BSTR app = nullptr;
+      VARIANT_BOOL enabled = VARIANT_FALSE;
+      NET_FW_RULE_DIRECTION direction = NET_FW_RULE_DIR_OUT;
+      NET_FW_ACTION action = NET_FW_ACTION_BLOCK;
+      if (SUCCEEDED(rule->get_Name(&name)) && name) item.name = name;
+      if (SUCCEEDED(rule->get_ApplicationName(&app)) && app) item.app_path = app;
+      if (SUCCEEDED(rule->get_Direction(&direction))) item.inbound = direction == NET_FW_RULE_DIR_IN;
+      if (SUCCEEDED(rule->get_Enabled(&enabled))) item.enabled = enabled == VARIANT_TRUE;
+      if (SUCCEEDED(rule->get_Action(&action))) item.allow = action == NET_FW_ACTION_ALLOW;
+      if (name) ::SysFreeString(name);
+      if (app) ::SysFreeString(app);
+      existing.push_back(std::move(item));
+      com_rules.push_back(std::move(rule));
+    }
+    ::VariantClear(&v);
+  }
+
+  const FirewallCleanupPlan plan = PlanFirewallCleanup(existing, self);
+  for (const auto& name : plan.remove_names) {
+    ScopedBstr b_name(name);
+    if (b_name) rules->Remove(b_name.get());
+  }
+  for (size_t idx : plan.disable_indices) {
+    com_rules[idx]->put_Enabled(VARIANT_FALSE);
+  }
+
+  ComPtr<INetFwRule> allow_rule;
+  ScopedBstr rule_name(L"medXfer");
+  ScopedBstr app_name(self);
+  if (!rule_name || !app_name ||
+      FAILED(::CoCreateInstance(__uuidof(NetFwRule), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&allow_rule))) ||
+      FAILED(allow_rule->put_Name(rule_name.get())) ||
+      FAILED(allow_rule->put_ApplicationName(app_name.get())) ||
+      FAILED(allow_rule->put_Direction(NET_FW_RULE_DIR_IN)) ||
+      FAILED(allow_rule->put_Action(NET_FW_ACTION_ALLOW)) ||
+      FAILED(allow_rule->put_Protocol(NET_FW_IP_PROTOCOL_ANY)) ||
+      FAILED(allow_rule->put_Profiles(NET_FW_PROFILE2_ALL)) ||
+      FAILED(allow_rule->put_Enabled(VARIANT_TRUE)) ||
+      FAILED(rules->Add(allow_rule.Get()))) {
+    return false;
+  }
+  return true;
+}
+
+winrt::fire_and_forget FirewallAllowWithRunner(std::shared_ptr<std::atomic<bool>> alive,
+                                               std::function<bool()> runner,
+                                               std::function<void(bool allowed)> done) {
+  winrt::apartment_context ui;
+  CO_MTA_USAGE_COOKIE mta = nullptr;
+  struct MtaGuard {
+    CO_MTA_USAGE_COOKIE& cookie;
+    ~MtaGuard() {
+      if (cookie) ::CoDecrementMTAUsage(cookie);
+    }
+  } mta_guard{mta};
+  bool ok = false;
+  bool marshaled = true;
+  try {
+    co_await winrt::resume_background();
+    // Ensure threadpool threads belong to an MTA so IContextCallback can marshal back to ui (#325).
+    (void)::CoIncrementMTAUsage(&mta);
+    if (alive && !alive->load()) co_return;
+    ok = runner ? runner() : false;
+    if (alive && !alive->load()) co_return;
+    co_await ui;
+  } catch (...) {
+    marshaled = false;
+  }
+  if (!marshaled || (alive && !alive->load())) co_return;
+  if (done) done(ok);
+}
+
+winrt::fire_and_forget FirewallAllowAsync(HWND owner,
+                                          std::shared_ptr<std::atomic<bool>> alive,
+                                          std::function<void(bool allowed)> done) {
+  static std::atomic<bool> in_flight{false};
+  if (in_flight.exchange(true)) {
+    if (done) done(false);
+    return {};
+  }
+  auto release = std::shared_ptr<void>(nullptr, [](void*) { in_flight.store(false); });
+  return FirewallAllowWithRunner(
+      std::move(alive),
+      [owner, release = std::move(release)]() -> bool {
+        (void)release;
+        const FirewallElevationRequest req = BuildFirewallElevationRequest(ProgramPath());
+        if (req.file.empty()) return false;
+
+        bool allowed = false;
+        // ShellExecuteExW needs an STA apartment off the Flutter UI thread while waiting for UAC.
+        std::thread worker([&]() {
+          const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+          SHELLEXECUTEINFOW info{};
+          info.cbSize = sizeof(info);
+          info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+          info.hwnd = owner;
+          info.lpVerb = L"runas";
+          info.lpFile = req.file.c_str();
+          info.lpParameters = req.parameters.c_str();
+          info.nShow = SW_HIDE;
+          if (::ShellExecuteExW(&info) && info.hProcess) {
+            const DWORD waited = ::WaitForSingleObject(info.hProcess, 30000);
+            DWORD code = 1;
+            allowed = waited == WAIT_OBJECT_0 && ::GetExitCodeProcess(info.hProcess, &code) && code == 0;
+            ::CloseHandle(info.hProcess);
+          }
+          if (SUCCEEDED(com)) ::CoUninitialize();
+        });
+        worker.join();
+        return allowed;
+      },
+      std::move(done));
 }

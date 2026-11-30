@@ -6,6 +6,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 
+#include <atomic>
 #include <memory>
 
 #include "ble.h"
@@ -44,6 +45,7 @@ class FlutterWindow : public Win32Window {
 
   // Windows' firewall (lib/platform/firewall.dart, WindowsFirewall).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> firewall_channel_;
+  std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 
   // The wired cards' addresses set by hand (lib/platform/cable.dart, WindowsCableLink).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> network_channel_;

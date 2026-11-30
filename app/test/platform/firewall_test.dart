@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/connection/firewall_watch.dart';
 import 'package:medxfer/platform/firewall.dart';
@@ -46,6 +49,48 @@ void main() {
     watch.start(); // no timer left running
     await watch.check();
     expect(watch.blocked, isEmpty);
+    watch.dispose();
+  });
+
+  test('#325: WindowsFirewall allows concurrently without blocking and re-checks status on return', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('dev.medxfer.app/firewall');
+    final log = <String>[];
+    var allowed = false;
+    final allowReply = Completer<bool>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      log.add(call.method);
+      if (call.method == 'status') {
+        return [
+          {'name': 'Wi-Fi', 'category': 'private', 'allowed': allowed},
+        ];
+      }
+      if (call.method == 'allow') {
+        return allowReply.future;
+      }
+      return null;
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+
+    final watch = FirewallWatch(const WindowsFirewall());
+    await watch.check();
+    expect(watch.blocked, hasLength(1));
+
+    final pending = watch.allow();
+    await Future<void>.delayed(Duration.zero);
+    expect(watch.asking, isTrue);
+
+    // A second tap while the UAC prompt is pending is ignored rather than queueing another prompt.
+    await watch.allow();
+    expect(log.where((m) => m == 'allow'), hasLength(1));
+
+    allowed = true;
+    allowReply.complete(true);
+    await pending;
+    expect(watch.asking, isFalse);
+    expect(watch.lastAnswer, isTrue);
+    expect(watch.blocked, isEmpty);
+    expect(log, ['status', 'allow', 'status']);
     watch.dispose();
   });
 }
