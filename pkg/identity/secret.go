@@ -11,6 +11,9 @@ import (
 
 const secretSize = 32
 
+// LocalKeySize is the size of a key LocalKey gives.
+const LocalKeySize = 32
+
 // LocalKey is a key for label drawn from this device's local secret by HKDF-SHA-256 (ID-07).
 // The secret never leaves the device: a peer, which may know everything else, cannot compute
 // what is keyed with it. Nil for an identity that LoadOrCreate did not make.
@@ -18,7 +21,7 @@ func (id *Identity) LocalKey(label string) []byte {
 	if id == nil || len(id.secret) != secretSize {
 		return nil
 	}
-	k, err := hkdf.Key(sha256.New, id.secret, nil, label, DerivedKeySize)
+	k, err := hkdf.Key(sha256.New, id.secret, nil, label, LocalKeySize)
 	if err != nil {
 		return nil
 	}

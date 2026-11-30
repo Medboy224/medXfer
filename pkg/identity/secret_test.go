@@ -23,7 +23,7 @@ func TestLocalKey(t *testing.T) {
 	dir := t.TempDir()
 	a, again, other := mustLoad(t, dir), mustLoad(t, dir), mustLoad(t, t.TempDir())
 	k := a.LocalKey("x")
-	if len(k) != DerivedKeySize {
+	if len(k) != LocalKeySize {
 		t.Fatalf("LocalKey gave %d bytes", len(k))
 	}
 	if !bytes.Equal(k, again.LocalKey("x")) {
@@ -31,9 +31,6 @@ func TestLocalKey(t *testing.T) {
 	}
 	if bytes.Equal(k, a.LocalKey("y")) || bytes.Equal(k, other.LocalKey("x")) {
 		t.Fatal("another label or another device gives the same local key")
-	}
-	if dk, _ := a.DerivedKey("x"); bytes.Equal(k, dk) {
-		t.Fatal("the local key is the key drawn from the signing key")
 	}
 	fi, err := os.Stat(filepath.Join(dir, SecretFile))
 	if err != nil || fi.Size() != secretSize {

@@ -69,7 +69,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **CR-12 / M-4** La porte d'admission saturée par des `pair_pin_wanted` en attente 2 min ; pas de pause après « Refuser » sur le réseau | 🔎 | G4-2 |
 | **CR-16** `trust_commit` avec une `TagKey` d'une autre longueur, enregistré sans clé | 🔎 | G4-2 |
 | **CR-17** Points de l'audit #156 dans `pkg/pake` ; suite absente du `CI` sur TLS | ↪ #283 (3d, 3g) | G4-3 |
-| **CR-14** `K_pad` tiré de la clé privée ECDSA (question 10 du dossier) | attend A4 | G4-3 |
+| **CR-14** `K_pad` tiré de la clé privée ECDSA (question 10 du dossier) | ✅ tiré du secret local (décision A4, #394) | G4-3 |
 | **Question 14 du dossier** Mot de passe du réseau créé, tiré à neuf | ✅ : `drawNetwork`, 12 caractères sur 32, soit 60 bits, `Random.secure()`, à chaque démarrage (`app/lib/platform/hotspot.dart:319-327`) | G4-3 |
 | **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter | 🔎 | X |
 | **CR-15** Web Share en TLS 1.2 sans liste de suites ; reproduit : un client CBC seul était servi (lot W) | ✅ | W |
