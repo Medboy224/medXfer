@@ -50,8 +50,8 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | ✅ reproduit (lot S) | S |
 | **H-5** Minuteur des lots non attendu par `Run` | course entre goroutines ; reproduite sur une annulation pendant la vidange du lot | ✅ reproduit (lot T) | T |
 | **H-6** Commit en arrière-plan non attendu par `Discard` et les lots | `Discard` n'appelle pas `Settle` (`pkg/store/store.go:735-745`) ; la course est reproduite : avec fsync pour les lots, sans fsync (le banc) pour `Discard` | ✅ reproduit (lot S) | S |
-| **H-9** Web Share : fichier dit envoyé alors que `complete()` a échoué | | 🔎 | W |
-| **H-10** Web Share : corps lent sur `/api/unlock`, table `s.links` sans borne | délai de lecture du corps absent (`session.go:188-190`) | 🔎 | W |
+| **H-9** Web Share : fichier dit envoyé alors que `complete()` a échoué | reproduit, comme l'échec de l'acceptation automatique qui laissait la session occupée | ✅ reproduit (lot W) | W |
+| **H-10** Web Share : corps lent sur `/api/unlock`, table `s.links` sans borne | délai de lecture du corps absent (`session.go:188-190`). ✏️ Le corps lent et la table sans borne sont reproduits et corrigés (lot W) ; la borne des connexions TLS reste à décider (#398) | ✅ reproduit (lot W) | W |
 | **H-14** `media_kit` : le lecteur peut ouvrir le réseau depuis un fichier reçu | il faut le montrer par un fichier d'essai | 🔎 | F1 |
 | **H-15** Événement de fin perdu sur un transfert rapide | `_active` n'est posé qu'après `respond_offer` (`app/lib/transfer/transfers.dart:374-378`) ; la perte reste à reproduire sur `FakeCore` | 🔎 | F1 |
 | **H-18, H-19** Android : PDF et images géants, exceptions BLE et stockage, ressources de `onDestroy` | | 🔎 | N2 |
@@ -72,7 +72,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **CR-14** `K_pad` tiré de la clé privée ECDSA (question 10 du dossier) | attend A4 | G4-3 |
 | **Question 14 du dossier** Mot de passe du réseau créé, tiré à neuf | ✅ : `drawNetwork`, 12 caractères sur 32, soit 60 bits, `Random.secure()`, à chaque démarrage (`app/lib/platform/hotspot.dart:319-327`) | G4-3 |
 | **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter | 🔎 | X |
-| **CR-15** Web Share en TLS 1.2 sans liste de suites | 🔎 | W |
+| **CR-15** Web Share en TLS 1.2 sans liste de suites ; reproduit : un client CBC seul était servi (lot W) | ✅ | W |
 | **CR-18 / M-14** Découverte : un nom d'instance usurpé éclipse un appareil de confiance | 🔎 | D |
 
 ### 2.3 Moyens et mineurs
