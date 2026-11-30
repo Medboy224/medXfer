@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Medboy224/medXfer/pkg/diag"
@@ -723,7 +724,9 @@ func (s *DaemonServer) listenToSession(sess *session.Channel) {
 			return
 		}
 
-		sessionMessageRead(sess)
+		if f := sessionMessageRead.get(); f != nil {
+			f(sess)
+		}
 		// handleSessionMessage acts on the active session: a message of one replaced or ended
 		// since acts on nothing (H-7), and its reading stops. Its closing is startSession's:
 		// the old device is told first that it was replaced (PAIR-13).
@@ -739,7 +742,19 @@ func (s *DaemonServer) listenToSession(sess *session.Channel) {
 
 // sessionMessageRead runs once a message is read from sess, before it is handled; tests hold
 // the session's reader there.
-var sessionMessageRead = func(*session.Channel) {}
+var sessionMessageRead hook[func(*session.Channel)]
+
+// hook is a function a test sets while the daemon's goroutines call it (race-free); unset, nil.
+type hook[F any] struct{ f atomic.Pointer[F] }
+
+func (h *hook[F]) set(f F) { h.f.Store(&f) }
+
+func (h *hook[F]) get() (f F) {
+	if p := h.f.Load(); p != nil {
+		f = *p
+	}
+	return f
+}
 
 func (s *DaemonServer) handleSessionMessage(msg session.Message) {
 	if pairing.IsTrustMessage(msg.Type) { // PAIR-10

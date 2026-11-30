@@ -59,7 +59,7 @@ func (s *DaemonServer) redial(ctx context.Context, target string, fp identity.Fi
 }
 
 // redialAsked runs once a redial asked for the session, before the peer answers; tests hold it.
-var redialAsked = func() {}
+var redialAsked hook[func()]
 
 // redialOnce opens the session with fp at target again, if none came back meanwhile.
 func (s *DaemonServer) redialOnce(ctx context.Context, target string, fp identity.Fingerprint) error {
@@ -85,7 +85,9 @@ func (s *DaemonServer) redialOnce(ctx context.Context, target string, fp identit
 		ch.Close()
 		return err
 	}
-	redialAsked()
+	if f := redialAsked.get(); f != nil {
+		f()
+	}
 	sess, err := s.finishOutgoing(ch, conn, fp, host, false, "", ctx)
 	if errors.Is(err, errRedialOvertaken) { // the user, or another session, came first
 		return nil

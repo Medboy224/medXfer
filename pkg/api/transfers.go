@@ -203,7 +203,7 @@ func (s *DaemonServer) dropTransfers() {
 }
 
 // offerBuilt runs once an offer is built, a folder walked, before it is made; tests hold it.
-var offerBuilt = func() {}
+var offerBuilt hook[func()]
 
 // sendOverSession offers src to the paired device: one offer, joinable from now on by
 // that device only (CHAN-06). A new offer replaces the previous one; none is made while a
@@ -231,7 +231,9 @@ func (s *DaemonServer) sendOverSession(src sendSource, reqID string) error {
 	if err != nil {
 		return fail(err)
 	}
-	offerBuilt()
+	if f := offerBuilt.get(); f != nil {
+		f()
+	}
 	tid, tl, err := s.registerTransfer(sess)
 	if err != nil {
 		return fail(err)

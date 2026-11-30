@@ -18,8 +18,8 @@ func TestOfferBuiltDuringATransferIsNotMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	built, release := make(chan struct{}), make(chan struct{})
-	offerBuilt = func() { close(built); <-release }
-	t.Cleanup(func() { offerBuilt = func() {} })
+	offerBuilt.set(func() { close(built); <-release })
+	t.Cleanup(func() { offerBuilt.set(nil) })
 	done := make(chan error, 1)
 	go func() { done <- a.sendOverSession(sendSource{paths: []string{file}}, "") }()
 	select {

@@ -16,8 +16,8 @@ func TestRedialOvertakenByTheUserDoesNotComeBack(t *testing.T) {
 	_, _, b, nb := trustedPair(t) // b dialed a: b dials again
 	asked, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	redialAsked = func() { once.Do(func() { close(asked); <-release }) }
-	t.Cleanup(func() { redialAsked = func() {} })
+	redialAsked.set(func() { once.Do(func() { close(asked); <-release }) })
+	t.Cleanup(func() { redialAsked.set(nil) })
 
 	cutSession(t, b) // the network gone: b dials a again
 	select {

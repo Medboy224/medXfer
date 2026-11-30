@@ -18,12 +18,12 @@ func TestMessageOfAReplacedSessionIsIgnored(t *testing.T) {
 	a.mu.RUnlock()
 	held, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	sessionMessageRead = func(sess *session.Channel) {
+	sessionMessageRead.set(func(sess *session.Channel) {
 		if sess == old {
 			once.Do(func() { close(held); <-release })
 		}
-	}
-	t.Cleanup(func() { sessionMessageRead = func(*session.Channel) {} })
+	})
+	t.Cleanup(func() { sessionMessageRead.set(nil) })
 
 	nb.Request("disconnect", nil) // read by a, and held before it is handled
 	select {
