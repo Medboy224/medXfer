@@ -48,7 +48,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-21** CI : script tiers exécuté en `root`, actions épinglées par étiquette | `wget llvm.sh` puis `sudo bash` (`.github/workflows/ci.yml`, job `package-linux`) ; actions en `@v7` ; `flutter pub get` sans `--enforce-lockfile` | ✅ | C |
 | **CR-07** `/dl/{key}` ne vérifie pas l'adresse épinglée | `handleDownload` n'appelle pas `allowIP` (`pkg/webshare/items.go:124-139`). `WEB-09` décrit cette option comme désactivée par défaut. | ✅ | W |
 | **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | ✅ reproduit (lot S) | S |
-| **H-5** Minuteur des lots non attendu par `Run` | course entre goroutines | 🔎 | T |
+| **H-5** Minuteur des lots non attendu par `Run` | course entre goroutines ; reproduite sur une annulation pendant la vidange du lot | ✅ reproduit (lot T) | T |
 | **H-6** Commit en arrière-plan non attendu par `Discard` et les lots | `Discard` n'appelle pas `Settle` (`pkg/store/store.go:735-745`) ; la course est reproduite : avec fsync pour les lots, sans fsync (le banc) pour `Discard` | ✅ reproduit (lot S) | S |
 | **H-9** Web Share : fichier dit envoyé alors que `complete()` a échoué | | 🔎 | W |
 | **H-10** Web Share : corps lent sur `/api/unlock`, table `s.links` sans borne | délai de lecture du corps absent (`session.go:188-190`) | 🔎 | W |
@@ -84,7 +84,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 
 | Constats | Lot |
 |---|---|
-| M-8, M-9, M-11 : moteur de transfert | T |
+| M-8, M-9, M-11 : moteur de transfert. Reproduits dans le lot T ; pour M-9, la connexion acceptée pendant l'arrêt, l'attente de `hashAhead` et de `reportProgress` restant préventive | T |
 | M-10, M-12, M-13 : stockage | S |
 | M-5 (noms d'appareils dans la ligne de commande), M-7 (`xfer node`), M-14 (découverte) | D |
 | M-15 : API, banc réseau, `xfer share` | A |

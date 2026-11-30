@@ -273,6 +273,7 @@ func (r *Receiver) Run(ctx context.Context, addr string, offer protocol.Offer) (
 	cancel()
 	<-progressDone
 	run.flushBatch(true) // the complete files get their names, even on a cancel
+	run.flushes.Wait()   // and a batch its timer flushes: the root closes after it (H-5)
 	run.closeAll()
 	run.emitProgress(0)
 	if run.inRoot && run.allEnded() && !run.partial() {
@@ -341,6 +342,7 @@ type run struct {
 	batch      *store.Batch // nil: each file is finalized alone
 	batched    []int        // the items in batch
 	batchTimer *time.Timer
+	flushes    sync.WaitGroup // batches being flushed: Run waits for them (H-5)
 }
 
 // rootName is a name the offer proposes for its root folder, if it is one safe component;
@@ -427,6 +429,12 @@ var hashDelay time.Duration
 // decryptDelay is added to every frame read, outside the network: tests use it as a slow
 // decryption, to make StageTLS the limiting stage (DEV-04).
 var decryptDelay time.Duration
+
+// chunkWritten runs once a written chunk's item lock is released; tests hold a worker there.
+var chunkWritten = func() {}
+
+// batchFlush makes a batch durable and names its files; tests hold it, or make it fail.
+var batchFlush = (*store.Batch).Flush
 
 // stage reports the time a stage took since start, if someone measures (DEV-03).
 func (ru *run) stage(name string, parallel int, start time.Time, bytes int64) {
@@ -687,9 +695,10 @@ func (ru *run) prepare(t task) bool {
 	}
 	// An empty item is requested too: the sender's answer confirms it before it is made (#75).
 	onDisk := st.total > 0 && st.f != nil && st.f.Has(t.index)
+	last := onDisk && ru.countChunk(st) // under the item's lock, as in write (M-8)
 	st.mu.Unlock()
 	if onDisk {
-		if ru.countChunk(st) {
+		if last {
 			ru.complete(t.item)
 		}
 		return true
@@ -833,8 +842,12 @@ func (ru *run) write(t task, data []byte, sum [32]byte) error {
 	if t.index < st.total {
 		st.hashes[t.index], st.fresh[t.index] = sum, true
 	}
+	// Counted under the item's lock: diskFull, which sets the item aside and counts it anew,
+	// waits for it, and a chunk of the old generation never counts in the new one (M-8).
+	last := ru.countChunk(st)
 	st.mu.RUnlock()
-	if ru.countChunk(st) {
+	chunkWritten()
+	if last {
 		ru.complete(t.item)
 	}
 	return nil
@@ -1085,18 +1098,34 @@ func (ru *run) flushBatch(force bool) {
 		ru.batchTimer.Stop()
 		ru.batchTimer = nil
 	}
+	ru.flushes.Add(1)
 	ru.batchMu.Unlock()
+	defer ru.flushes.Done()
 	start := time.Now()
-	errs := b.Flush()
+	errs := batchFlush(b)
 	ru.stage(StageFsync, ru.workers, start, 0) // the files of the batch made durable at once
 	for k, err := range errs {
 		i := items[k] // sealed and closed by the flush: no item lock to take (markEnded)
-		if err != nil {
-			ru.markEnded(i, ItemFailed, fmt.Errorf("%q: %w", ru.items[i].it.Path, err))
-		} else {
+		switch {
+		case err == nil:
 			ru.markEnded(i, ItemDone, nil)
+		case engine.IsDiskFull(err):
+			ru.unseal(i, err)
+		default:
+			ru.markEnded(i, ItemFailed, fmt.Errorf("%q: %w", ru.items[i].it.Path, err))
 		}
 	}
+}
+
+// unseal sets aside item i, whose batch met a full disk: its file, neither durable nor named,
+// is received again once the user resumes (STO-07, M-11).
+func (ru *run) unseal(i int, err error) {
+	st := ru.items[i]
+	st.mu.Lock()
+	st.closed, st.f = false, nil // the flush closed its file
+	gen := st.gen.Load()
+	st.mu.Unlock()
+	ru.diskFull(i, gen, err)
 }
 
 // onlyBatchedLeft reports whether every item not ended is in the batch. Called with batchMu
