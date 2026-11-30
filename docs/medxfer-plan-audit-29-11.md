@@ -18,7 +18,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | A1 | La PR #363 (G4-1) avant fusion ? | Fusionnée telle quelle. CR-02, CR-09 et CR-10 vont dans G4-2 (§4). |
 | A2 | Comment suivre l'audit ? | Ce plan, et une issue par lot, avec l'étiquette de l'agent du domaine (`docs/medxfer-travail-a-deux-agents.md` §2). |
 | A3 | Dans quel ordre ? | Le lot O (offres et entiers) passe avant G4-2 ; puis G4-2, G4-3, et les autres lots de la vague 1 (§3). |
-| A4 | Un secret local propre à l'appareil (CR-05, CR-14) ? | D'abord reproduire CR-05 par un test (lot S) ; la décision vient ensuite, avec le résultat. |
+| A4 | Un secret local propre à l'appareil (CR-05, CR-14) ? | D'abord reproduire CR-05 par un test (lot S) ; la décision vient ensuite, avec le résultat. **Prise le 30 novembre, CR-05 reproduit :** un secret local de 32 octets (bible `ID-07`), dont sont tirées la clé de reprise et celle de la racine (lot S). `K_pad` (CR-14) en sera tiré dans une PR à part. |
 
 ## 2. Tri des constats
 
@@ -47,9 +47,9 @@ Tranchées par le développeur le 29 novembre 2026.
 | **H-12** `fetchPeer` lit sans limite | `io.ReadAll(conn)` pendant 1,5 s (`cmd/xfer/main.go:1668`) | ✅ | D |
 | **H-21** CI : script tiers exécuté en `root`, actions épinglées par étiquette | `wget llvm.sh` puis `sudo bash` (`.github/workflows/ci.yml`, job `package-linux`) ; actions en `@v7` ; `flutter pub get` sans `--enforce-lockfile` | ✅ | C |
 | **CR-07** `/dl/{key}` ne vérifie pas l'adresse épinglée | `handleDownload` n'appelle pas `allowIP` (`pkg/webshare/items.go:124-139`). `WEB-09` décrit cette option comme désactivée par défaut. | ✅ | W |
-| **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | 🔎 prémisses ✅ | S |
+| **H-3 / CR-05** Journal de reprise forgé par l'émetteur | `SafeRelPath` n'écarte pas les noms `.part`, `.part.state`, `.medxfer-*` (`pkg/engine/safepath.go:40-56`). `ResumeKey` ne dépend que de ce que l'émetteur connaît. Le scénario complet (suppression d'un `.part` d'un autre logiciel, contre `STO-09`) est à reproduire. | ✅ reproduit (lot S) | S |
 | **H-5** Minuteur des lots non attendu par `Run` | course entre goroutines | 🔎 | T |
-| **H-6** Commit en arrière-plan non attendu par `Discard` et les lots | `Discard` n'appelle pas `Settle` (`pkg/store/store.go:735-745`) ; la course reste à reproduire | 🔎 | S |
+| **H-6** Commit en arrière-plan non attendu par `Discard` et les lots | `Discard` n'appelle pas `Settle` (`pkg/store/store.go:735-745`) ; la course est reproduite : avec fsync pour les lots, sans fsync (le banc) pour `Discard` | ✅ reproduit (lot S) | S |
 | **H-9** Web Share : fichier dit envoyé alors que `complete()` a échoué | | 🔎 | W |
 | **H-10** Web Share : corps lent sur `/api/unlock`, table `s.links` sans borne | délai de lecture du corps absent (`session.go:188-190`) | 🔎 | W |
 | **H-14** `media_kit` : le lecteur peut ouvrir le réseau depuis un fichier reçu | il faut le montrer par un fichier d'essai | 🔎 | F1 |
@@ -78,7 +78,7 @@ Tranchées par le développeur le 29 novembre 2026.
 ### 2.3 Moyens et mineurs
 
 Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
-- **M-10 :** `MarkRoot` renomme avec `root.Rename`, qui remplace le dossier cible (`pkg/store/rootdir.go:124`) ;
+- **M-10 :** `MarkRoot` renomme avec `root.Rename`, qui remplace le dossier cible (`pkg/store/rootdir.go:124`). ✏️ Non reproduit (lot S) : `Root.Rename` de Go refuse un dossier existant (`EEXIST`), comme `os.Rename` ;
 - **M-12 :** un composant de 255 octets passe `SafeRelPath` (`safepath.go:18`), puis `.part.state` lui ajoute 11 octets (`store.go:33`) ;
 - **M-13 :** le repli de `rename_linux.go` ne reconnaît que `EINVAL` et `ENOSYS`, pas `EOPNOTSUPP` (`:25`).
 
@@ -126,7 +126,7 @@ Une issue par lot, de #368 à #381. Chaque lot commence par les tests qui échou
 **Les fichiers de deux lots ouverts en même temps restent disjoints.** Les lots O et T touchent tous deux `pkg/transfer` : T attend la fusion de O.
 
 **Décisions à prendre au début des lots :**
-- **S :** A4, le secret local ;
+- **S :** A4, le secret local : prise le 30 novembre (§1) ;
 - **N1 :** `allowBackup="false"`, ou bien une exclusion de `identity.key` et `trusted.json` par `dataExtractionRules`.
 
 ## 4. Ce qui s'ajoute au lot « Préparation G4 » (#283)

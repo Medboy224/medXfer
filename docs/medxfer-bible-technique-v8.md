@@ -191,6 +191,7 @@ Aujourd'hui (`session/tls.go`) le certificat est régénéré à chaque démarra
 | `ID-04` | La liste des appareils de confiance (`trusted.json` : empreinte, alias, date, option « accepter automatiquement ») DOIT être écrite de façon atomique : fichier temporaire, `fsync`, renommage. Plusieurs processus peuvent la partager, la ligne de commande à côté d'un nœud ou de l'application : chaque changement DOIT être fait sur le fichier tel qu'il est, sous un verrou (`trusted.json.lock`), et une lecture reprend le fichier quand un autre processus l'a écrit, repéré à son identité, sa date et sa taille. Un oubli que le fichier ne peut pas recevoir vaut tout de même aussitôt dans le processus, et la prochaine écriture l'inscrit (lot Revue R-2, #303 : `TestTrustStoreSharedByTwoProcesses`, `TestTrustStoreConcurrentProcesses`, `TestReplacedFileOfSameSizeAndDateIsSeen`, `TestForgetOnUnreadableFileEndsTrustHere`, `TestFailedForgetIsKept`). | Une coupure ne doit pas la corrompre, et un oubli ou un renommage fait ailleurs ne doit pas être perdu. |
 | `ID-05` | Si un appareil connu se présente avec une autre empreinte **sans preuve de l'autorisation de l'utilisateur (le secret du QR code, un PIN vérifié par la PAKE)**, la connexion DOIT être refusée et l'utilisateur alerté. Aucune acceptation silencieuse (pas de « TOFU » silencieux). Une adresse n'est pas une identité : l'appareil qui apporte cette preuve reprend l'adresse, et le journal le dit (décidé le 30 octobre 2026, #217). | C'est exactement la signature d'une attaque MITM. Le secret et le PIN ne paraissent que sur l'écran de l'utilisateur : un attaquant qui a pris l'adresse ne les a pas. Sur le réseau qu'un PC ou un téléphone crée, l'appareil suivant reçoit souvent l'adresse du précédent, et était refusé comme une attaque. |
 | `ID-06` | L'utilisateur DOIT pouvoir « oublier » un appareil. Une réinstallation crée une nouvelle identité et impose un nouvel appairage. | Simplicité et révocation. |
+| `ID-07` | Avec son identité (`ID-01`), et de nouveau avec toute nouvelle identité (`ID-06`), l'appareil DOIT tirer un **secret local** de 32 octets (`local.secret`, mêmes permissions que la clé), qui ne quitte jamais l'appareil. Les clés que seul l'appareil doit pouvoir calculer en sont tirées par HKDF-SHA-256, une par usage : aujourd'hui, celle des clés de reprise et de racine (§8.3, §9). Un secret abîmé est tiré de nouveau : ce qu'il protégeait est perdu, jamais accepté. Un receveur sans ce secret ne reçoit rien (audit du 29 novembre, décision A4 : `TestLocalKey`, `TestLocalSecretIsRenewed`, `TestReceiverWithoutItsDeviceDoesNothing`). | Un pair connaît tout le reste : son empreinte, et les chemins, tailles et dates qu'il envoie. Sans ce secret, il pouvait faire passer un fichier de son choix pour un journal de reprise du receveur (CR-05, `STO-09`). |
 
 ---
 
@@ -580,7 +581,7 @@ Messages `CONTROL` (champ `type`) : `hello`, `pair_secret`, `pair_pake`, `pair_c
 
 **Pause :** le receveur cesse d'émettre des `CHUNK_REQ` (les connexions restent ouvertes). **Annulation :** `cancel`, fermeture des connexions de données, nettoyage décrit en §9.
 
-**Reprise :** le receveur reconnaît un transfert partiel par une *clé de reprise* `SHA-256(fp_émetteur ‖ chemin ‖ taille ‖ mtime)` stockée dans l'en-tête du journal. En cas de désaccord final (digest différent), l'élément est repris à zéro : cas rare, simple et sûr.
+**Reprise :** le receveur reconnaît un transfert partiel par une *clé de reprise* `HMAC-SHA-256(K_reprise, fp_émetteur ‖ chemin ‖ taille ‖ mtime)` stockée dans l'en-tête du journal. `K_reprise` est tirée du secret local du receveur (`ID-07`) : l'émetteur, qui connaît tout le reste, ne peut ni la calculer, ni faire passer un fichier qu'il envoie pour un journal du receveur (audit du 29 novembre, CR-05). En cas de désaccord final (digest différent), l'élément est repris à zéro : cas rare, simple et sûr.
 
 **Petits fichiers :** comme un seul `offer` couvre tout le lot et que les requêtes mélangent les éléments, l'attente par fichier disparaît.
 
@@ -624,7 +625,9 @@ Le fichier ne porte son nom final qu'une fois **complet et vérifié** (renommag
 **Dossier racine (`STO-10`, D11).** Un transfert de plusieurs fichiers est reçu dans sa propre racine. Celle-ci porte un marqueur `.medxfer-transfer`, qui contient la clé du transfert, tant que le transfert n'est pas complet : une reprise y retrouve son dossier (plan J4b). Ce dossier apparaît sous son nom avec son marqueur d'un seul coup :
 - il est créé sous un nom temporaire `.medxfer-<clé>` ;
 - le marqueur y est écrit ;
-- le dossier est renommé.
+- le dossier est renommé. Un dossier apparu sous ce nom depuis la résolution n'est pas remplacé, même vide : `Root.Rename` de Go refuse un dossier existant, comme `os.Rename`. Le transfert échoue alors en `PATH_CONFLICT` (audit du 29 novembre, M-10, non reproduit : `TestMarkRootDoesNotReplaceAFolder`).
+
+La clé de la racine est tirée du secret local comme la clé de reprise (`ID-07`) : un émetteur ne peut pas prévoir le nom temporaire, et donc pas faire supprimer, comme reste d'un arrêt, un fichier reçu plus tôt sous ce nom (CR-05 : `TestSenderCannotPlantATemporaryRootFolder`).
 
 Un arrêt brutal ne laisse donc jamais un dossier du transfert qui passerait pour celui de l'utilisateur. Un dossier temporaire laissé par un arrêt est supprimé par la reprise du même transfert.
 
@@ -694,7 +697,7 @@ Aucune sonde n'écrit dans le dossier de réception (D10 du plan J4b, #36) : les
 
 | Id | Exigence | Raison |
 |---|---|---|
-| `STO-09` | Le receveur NE DOIT JAMAIS supprimer un fichier qu'il n'a pas créé *dans ce transfert*. Seuls les `.part` et `.state` du transfert courant sont supprimables, après vérification de leur clé de reprise. Il n'en écrase pas non plus, sauf écrasement demandé : le renommage du `.part` refuse un nom pris dans le même appel (`renameat2` avec `RENAME_NOREPLACE`, `renameatx_np` avec `RENAME_EXCL`, `MoveFileEx` sans remplacement), si bien qu'un fichier apparu pendant la réception reste intact et que le fichier reçu reste un `.part` reprenable (lot Revue R-3, #313 : `TestPublishNeverReplacesAFileThatAppears`). | Supprime la classe entière de faille. |
+| `STO-09` | Le receveur NE DOIT JAMAIS supprimer un fichier qu'il n'a pas créé *dans ce transfert*. Seuls les `.part` et `.state` du transfert courant sont supprimables, après vérification de leur clé de reprise. Il n'en écrase pas non plus, sauf écrasement demandé : le renommage du `.part` refuse un nom pris dans le même appel (`renameat2` avec `RENAME_NOREPLACE`, `renameatx_np` avec `RENAME_EXCL`, `MoveFileEx` sans remplacement), si bien qu'un fichier apparu pendant la réception reste intact et que le fichier reçu reste un `.part` reprenable (lot Revue R-3, #313 : `TestPublishNeverReplacesAFileThatAppears`). Un journal envoyé par l'émetteur ne fait jamais prendre au receveur le `.part` d'un autre logiciel (`ID-07`, CR-05 : `TestSenderCannotForgeAResumeJournal`). Un commit encore en cours en arrière-plan est attendu avant de supprimer ou de regrouper un fichier, pour qu'aucun journal n'apparaisse après (audit du 29 novembre, H-6 : `TestDiscardWaitsForTheBackgroundCommit`, `TestBackgroundCommitKeepsAFileOutOfTheBatch`). Le repli du renommage sans remplacement vaut aussi pour un système de fichiers qui répond `EOPNOTSUPP` (M-13 : `TestRenameFallsBackWithoutNoReplace`). | Supprime la classe entière de faille. |
 | `STO-10` | Chaque transfert multi-éléments est reçu dans **un dossier racine neuf** (`<destination>/<racine>`), dont le nom est résolu *une fois* par la politique de collision (renommer, ignorer ou écraser). À l'intérieur, rien n'est fusionné avec l'existant. | Les conflits ne se produisent qu'au niveau racine. |
 | `STO-11` | Si un composant de chemin existe déjà avec le mauvais type (fichier au lieu de dossier), l'élément échoue avec l'erreur `PATH_CONFLICT` ; rien n'est supprimé. | — |
 | `STO-12` | Tout chemin reçu passe par `SafeRelPath` (ci-dessous) **avant** toute opération disque. | — |
@@ -897,7 +900,7 @@ Valeurs par défaut ; toutes sont des paramètres (règle R4).
 | `LIM-03` | Taille cumulée lue en état `UNAUTH` | 4 Kio |
 | `LIM-04` | Charge `CONTROL` | 1 Mio |
 | `LIM-05` | Éléments par offre / taille JSON du manifeste / chunks par élément | 100 000 / 16 Mio / 2²⁴. Une offre en pages se vérifie page par page : la page qui dépasse est refusée à son arrivée, pas après la dernière (audit du 29 novembre, lot O, #368 : `TestPagedOfferIsBoundedAsItArrives`, `TestItemOfTooManyChunksIsRefused`) |
-| `LIM-06` | Longueur d'un chemin / d'un composant | 1024 / 255 octets ; le chemin se vérifie aussi à l'arrivée de chaque page (#368) |
+| `LIM-06` | Longueur d'un chemin / d'un composant | 1024 / 255 octets ; le chemin se vérifie aussi à l'arrivée de chaque page (#368). Le nom d'un fichier reçu, « (N) » compris, laisse la place de `.part.state` : 244 octets au plus, sinon l'élément échoue avant toute écriture (audit du 29 novembre, M-12 : `TestResolveRefusesANameWithoutRoomForTheJournal`) |
 | `LIM-07` | Flux de données par transfert | 1 à 8 ; l'émetteur ferme aussitôt toute connexion de données au-delà de 8, chacune tenant environ 6 Mio de tampons (lot Revue R-3, #313 : `TestSenderRefusesConnectionsOverMaxWorkers`) |
 | `LIM-08` | Transferts actifs simultanés par appareil de confiance | 1 (les autres attendent) |
 
@@ -905,7 +908,7 @@ Valeurs par défaut ; toutes sont des paramètres (règle R4).
 
 ## 13. Journalisation et confidentialité
 - **Niveaux** : erreur, avertissement, information, débogage. Le débogage est désactivé en production.
-- **Interdit dans tout journal et tout événement :** PIN, jeton, secret de QR, clé privée et les clés qui en sont tirées (`DISC-11`), clé PAKE, `ekm`, mot de passe d'un réseau créé, `K_AB` et les clés qui en sont tirées (`DISC-11`, §6.6), contenu de fichier. Un test d'intégration parcourt les journaux d'une session complète et échoue si l'un de ces secrets y apparaît.
+- **Interdit dans tout journal et tout événement :** PIN, jeton, secret de QR, clé privée et les clés qui en sont tirées (`DISC-11`), clé PAKE, `ekm`, mot de passe d'un réseau créé, `K_AB` et les clés qui en sont tirées (`DISC-11`, §6.6), le secret local et les clés qui en sont tirées (`ID-07`), contenu de fichier. Un test d'intégration parcourt les journaux d'une session complète et échoue si l'un de ces secrets y apparaît.
 - Aucune télémétrie envoyée à l'extérieur, aucun appel réseau hors LAN. Les diagnostics du chapitre 17 restent locaux ; leur partage est une action manuelle de l'utilisateur.
 - Les noms et chemins de fichiers ne sont écrits dans les journaux qu'au niveau débogage.
 
@@ -926,6 +929,7 @@ Valeurs par défaut ; toutes sont des paramètres (règle R4).
 | Requête avec `Host: evil.example` | `API-04` contrôle 5 : 403 |
 | Corpus de chemins piégés : `../x`, `..\x`, `/etc/x`, `C:\x`, `a/./b`, `CON`, `x.`, `a:b`, liens symboliques sortants | `STO-12`, `STO-13` |
 | Offre contenant `a` (fichier existant) puis `a/b.txt` | `STO-09`, `STO-11` : rien n'est supprimé |
+| Un émetteur envoie `cible.part.state`, puis `cible`, à côté du `cible.part` d'un autre logiciel ; ou un fichier nommé comme le dossier temporaire d'une racine | `ID-07`, `STO-09` : le fichier de l'autre logiciel, ou celui reçu plus tôt, reste intact |
 | Offre contenant `A.txt` et `a.txt` | `STO-14` |
 | Aucun secret dans les journaux d'une session complète | chapitre 13 |
 | `trusted` ou `pin_confirm` rejoué depuis un échange BLE enregistré | `BLE-05`, `BLE-08` : refus |
