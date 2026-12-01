@@ -11,6 +11,8 @@
 
 #include <winrt/Windows.Foundation.h>
 
+#include "wifi_join_state.h"
+
 // The network another device created, joined by this computer itself (WP-D.3 of the J6d plan),
 // as Android's WifiJoin.kt does: through Windows' Wi-Fi API (wlanapi), with a profile of this
 // user's, no administrator rights. The profile is the app's for the time of the session: leaving
@@ -50,17 +52,16 @@ class WifiJoin {
   winrt::fire_and_forget Rejoin(std::function<void(bool joined)> done);
 
  private:
-  // Shared with background coroutines so they never touch `this` after destruction (#345).
-  struct Life {
-    std::atomic<bool> alive{true};
-    std::atomic<uint64_t> gen{0};
-  };
+  winrt::Windows::Foundation::IAsyncAction JoinAsync(std::string ssid, std::string passphrase, int security, char band,
+                                                     std::function<void(std::optional<std::string> error, JoinedNetwork joined)> done);
+  winrt::Windows::Foundation::IAsyncAction RejoinAsync(std::function<void(bool joined)> done);
+  void LeaveCurrent(bool clear_joining);
 
   std::wstring profile_;   // the app's profile, while joined
   std::string ssid_;       // its network's name, while joined
   std::wstring previous_;  // the profile of the network the computer was on
   GUID card_{};
-  std::shared_ptr<Life> life_ = std::make_shared<Life>();
+  std::shared_ptr<WifiJoinLife> life_ = std::make_shared<WifiJoinLife>();
 };
 
 #endif  // RUNNER_WIFI_JOIN_H_

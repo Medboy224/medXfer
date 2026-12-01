@@ -118,31 +118,37 @@ winrt::Windows::Foundation::IAsyncOperation<Radio> WifiRadio() {
 }  // namespace
 
 winrt::fire_and_forget WifiRadioOn(std::function<void(bool on)> done) {
-  winrt::apartment_context ui;
-  bool on = true;  // no radio seen: nothing to ask the user for
   try {
-    if (Radio radio = co_await WifiRadio()) on = radio.State() == RadioState::On;
-  } catch (const winrt::hresult_error&) {
+    winrt::apartment_context ui;
+    bool on = true;  // no radio seen: nothing to ask the user for
+    try {
+      if (Radio radio = co_await WifiRadio()) on = radio.State() == RadioState::On;
+    } catch (...) {
+    }
+    co_await ui;
+    done(on);
+  } catch (...) {
   }
-  co_await ui;
-  done(on);
 }
 
 winrt::fire_and_forget TurnWifiOn(std::function<void(bool on)> done) {
-  winrt::apartment_context ui;
-  bool on = false;
   try {
-    if (co_await Radio::RequestAccessAsync() == RadioAccessStatus::Allowed) {
-      if (Radio radio = co_await WifiRadio()) {
-        on = co_await radio.SetStateAsync(RadioState::On) == RadioAccessStatus::Allowed;
+    winrt::apartment_context ui;
+    bool on = false;
+    try {
+      if (co_await Radio::RequestAccessAsync() == RadioAccessStatus::Allowed) {
+        if (Radio radio = co_await WifiRadio()) {
+          on = co_await radio.SetStateAsync(RadioState::On) == RadioAccessStatus::Allowed;
+        }
       }
+    } catch (...) {
     }
-  } catch (const winrt::hresult_error&) {
+    co_await ui;
+    // Apps not allowed to control the radios: the user turns it on in the settings.
+    if (!on) ShellExecuteW(nullptr, L"open", L"ms-settings:network-wifi", nullptr, nullptr, SW_SHOWNORMAL);
+    done(on);
+  } catch (...) {
   }
-  co_await ui;
-  // Apps not allowed to control the radios: the user turns it on in the settings.
-  if (!on) ShellExecuteW(nullptr, L"open", L"ms-settings:network-wifi", nullptr, nullptr, SW_SHOWNORMAL);
-  done(on);
 }
 
 WifiDirectHotspot::~WifiDirectHotspot() {
@@ -309,28 +315,37 @@ winrt::fire_and_forget WifiDirectHotspot::Start(std::string ssid, std::string pa
     done(std::nullopt, out);
   } catch (const winrt::hresult_error& e) {
     caught = winrt::to_string(e.message());
+  } catch (const std::exception& e) {
+    caught = e.what();
+  } catch (...) {
+    caught = "unexpected error";
   }
   if (caught) {
-    co_await ui;
-    if (!alive->load()) {
+    try {
+      co_await ui;
+      if (!alive->load()) {
+        stop_publisher();
+        co_return;
+      }
+      fail("failed", *caught);
+    } catch (...) {
       stop_publisher();
-      co_return;
     }
-    fail("failed", *caught);
   }
 }
 
 winrt::fire_and_forget WifiDirectHotspot::Accept(WiFiDirectConnectionRequest request,
                                                  winrt::apartment_context ui,
                                                  std::shared_ptr<std::atomic<bool>> alive) {
-  auto name = winrt::to_string(request.DeviceInformation().Name());
-  // As Microsoft's Wi-Fi Direct sample does it: on the window's thread ("FromIdAsync needs to be
-  // called from the UI thread"), without pairing for a client of the legacy settings. Then all
-  // of this runs on that thread, as Start and Stop do. Accepted in 93 ms on the PC of the real
-  // test of 29 October 2026, once Windows served the addresses.
-  co_await ui;
-  if (!alive->load()) co_return;
+  std::string name;
   try {
+    name = winrt::to_string(request.DeviceInformation().Name());
+    // As Microsoft's Wi-Fi Direct sample does it: on the window's thread ("FromIdAsync needs to be
+    // called from the UI thread"), without pairing for a client of the legacy settings. Then all
+    // of this runs on that thread, as Start and Stop do. Accepted in 93 ms on the PC of the real
+    // test of 29 October 2026, once Windows served the addresses.
+    co_await ui;
+    if (!alive->load()) co_return;
     WiFiDirectDevice device = co_await WiFiDirectDevice::FromIdAsync(request.DeviceInformation().Id());
     co_await ui;
     if (!alive->load()) {
@@ -349,6 +364,7 @@ winrt::fire_and_forget WifiDirectHotspot::Accept(WiFiDirectConnectionRequest req
     fprintf(stderr, "hotspot: %s not accepted: 0x%08X %s\n", name.c_str(), static_cast<unsigned>(e.code()),
             winrt::to_string(e.message()).c_str());
     fflush(stderr);
+  } catch (...) {
   }
 }
 

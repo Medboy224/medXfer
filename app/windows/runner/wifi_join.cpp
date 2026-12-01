@@ -220,22 +220,17 @@ std::optional<JoinedNetwork> AddressOf(const GUID& card) {
 // Connects [card] to [profile] by [until]: [ssid] scanned for until Windows lists it, then
 // joined; a failed attempt (Windows gone back to another network) tried again. Whether on it.
 bool ConnectWithin(const Wlan& wlan, const GUID& card, const std::wstring& profile, const std::string& ssid,
+                   const WifiJoinLife& life, uint64_t my_gen,
                    std::chrono::steady_clock::time_point until, int& attempts) {
-  using clock = std::chrono::steady_clock;
-  while (wlan.Connected(card) != profile && clock::now() < until) {
-    auto listed = clock::now() + std::chrono::seconds(4);
-    if (!wlan.Visible(card, ssid)) wlan.Scan(card, ssid);
-    while (!wlan.Visible(card, ssid) && clock::now() < listed && clock::now() < until) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-    if (!wlan.Connect(card, profile)) break;
-    attempts++;
-    auto attempt = clock::now() + std::chrono::seconds(6);
-    while (wlan.Connected(card) != profile && clock::now() < attempt && clock::now() < until) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    }
-  }
-  return wlan.Connected(card) == profile;
+  return ConnectWithinLoop(
+      [&]() { return life.Active(my_gen); },
+      [&]() { return wlan.Connected(card) == profile; },
+      [&]() { return wlan.Visible(card, ssid); },
+      [&]() { wlan.Scan(card, ssid); },
+      [&]() { return wlan.Connect(card, profile); },
+      [](std::chrono::milliseconds d) { std::this_thread::sleep_for(d); },
+      []() { return std::chrono::steady_clock::now(); },
+      until, attempts);
 }
 
 }  // namespace
@@ -259,76 +254,92 @@ WifiJoin::~WifiJoin() {
 
 winrt::fire_and_forget WifiJoin::Join(std::string ssid, std::string passphrase, int security, char band,
                                       std::function<void(std::optional<std::string> error, JoinedNetwork joined)> done) {
+  try {
+    co_await JoinAsync(std::move(ssid), std::move(passphrase), security, band, std::move(done));
+  } catch (...) {
+  }
+}
+
+winrt::Windows::Foundation::IAsyncAction WifiJoin::JoinAsync(std::string ssid, std::string passphrase, int security, char band,
+                                                             std::function<void(std::optional<std::string> error, JoinedNetwork joined)> done) {
   winrt::apartment_context ui;
-  Leave();
   auto life = life_;
+  life->joining.store(true);
+  LeaveCurrent(false);
   const uint64_t my_gen = ++life->gen;
   std::wstring profile = Wide("medXfer " + ssid);
   std::wstring previous;
   GUID card{};
   std::optional<std::string> error;
   JoinedNetwork joined;
-  co_await winrt::resume_background();
-  if (!life->alive.load() || life->gen.load() != my_gen) co_return;
-  {
-    Wlan wlan;
-    auto found = wlan.Card();
-    if (!wlan.get() || !found) {
-      error = "no_wifi";
-    } else if (card = *found; !wlan.RadioOn(card)) {
-      error = "wifi_off";
-    } else if (band == '5' && !wlan.Has5GHz(card)) {
-      error = "no_band";
-    } else {
-      previous = wlan.Connected(card);
-      DWORD reason = 0;
-      auto xml = Wide(Profile(Narrow(profile.c_str()), ssid, passphrase, security));
-      if (WlanSetProfile(wlan.get(), &card, WLAN_PROFILE_USER, xml.c_str(), nullptr, TRUE, nullptr, &reason) != ERROR_SUCCESS) {
-        error = "join_failed";
+  bool profile_set = false;
+  bool cleaned_up = false;
+  try {
+    co_await winrt::resume_background();
+    if (life->Active(my_gen)) {
+      Wlan wlan;
+      auto found = wlan.Card();
+      if (!wlan.get() || !found) {
+        error = "no_wifi";
+      } else if (card = *found; !wlan.RadioOn(card)) {
+        error = "wifi_off";
+      } else if (band == '5' && !wlan.Has5GHz(card)) {
+        error = "no_band";
       } else {
-        // Connected within 20 s, then an address within 15 more. The network may be seconds
-        // old: scanned for until Windows lists it, then joined; a failed attempt (Windows
-        // gone back to its previous network) is tried again within the 20 s.
-        int attempts = 0;
-        ConnectWithin(wlan, card, profile, ssid, std::chrono::steady_clock::now() + std::chrono::seconds(20), attempts);
-        std::fprintf(stderr, "wifi: join %s, %d attempt(s)\n", wlan.Connected(card) == profile ? "done" : "failed", attempts);
-        if (!life->alive.load() || life->gen.load() != my_gen) {
-          WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
-          if (!previous.empty()) wlan.Connect(card, previous);
-          co_return;
-        }
-        if (wlan.Connected(card) != profile) {
+        previous = wlan.Connected(card);
+        DWORD reason = 0;
+        auto xml = Wide(Profile(Narrow(profile.c_str()), ssid, passphrase, security));
+        if (WlanSetProfile(wlan.get(), &card, WLAN_PROFILE_USER, xml.c_str(), nullptr, TRUE, nullptr, &reason) != ERROR_SUCCESS) {
           error = "join_failed";
         } else {
-          auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-          std::optional<JoinedNetwork> got;
-          while (life->alive.load() && life->gen.load() == my_gen && !(got = AddressOf(card)) && std::chrono::steady_clock::now() < until) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
-          }
-          if (!life->alive.load() || life->gen.load() != my_gen) {
-            WlanDisconnect(wlan.get(), &card, nullptr);
-            WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
-            if (!previous.empty()) wlan.Connect(card, previous);
-            co_return;
-          }
-          if (!got) {
-            error = "no_address";
+          profile_set = true;
+          int attempts = 0;
+          ConnectWithin(wlan, card, profile, ssid, *life, my_gen,
+                        std::chrono::steady_clock::now() + std::chrono::seconds(20), attempts);
+          std::fprintf(stderr, "wifi: join %s, %d attempt(s)\n", wlan.Connected(card) == profile ? "done" : "failed", attempts);
+          if (!life->Active(my_gen)) {
+            if (life->ShouldCleanupOnCancel()) {
+              WlanDisconnect(wlan.get(), &card, nullptr);
+              WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
+              if (!previous.empty()) wlan.Connect(card, previous);
+              cleaned_up = true;
+            }
+          } else if (wlan.Connected(card) != profile) {
+            error = "join_failed";
           } else {
-            joined = *got;
-            joined.frequency = wlan.Frequency(card);
+            auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            std::optional<JoinedNetwork> got;
+            while (life->Active(my_gen) && !(got = AddressOf(card)) && std::chrono::steady_clock::now() < until) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            if (!life->Active(my_gen)) {
+              if (life->ShouldCleanupOnCancel()) {
+                WlanDisconnect(wlan.get(), &card, nullptr);
+                WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
+                if (!previous.empty()) wlan.Connect(card, previous);
+                cleaned_up = true;
+              }
+            } else if (!got) {
+              error = "no_address";
+            } else {
+              joined = *got;
+              joined.frequency = wlan.Frequency(card);
+            }
           }
         }
-      }
-      if (error) {
-        WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
-        if (!previous.empty()) wlan.Connect(card, previous);
+        if (error) {
+          WlanDeleteProfile(wlan.get(), &card, profile.c_str(), nullptr);
+          if (!previous.empty()) wlan.Connect(card, previous);
+        }
       }
     }
+  } catch (...) {
+    if (!error) error = "join_failed";
   }
   co_await ui;
   if (!life->alive.load()) co_return;
   if (life->gen.load() != my_gen) {
-    if (!error) {
+    if (!error && profile_set && !cleaned_up && life->ShouldCleanupOnCancel()) {
       Wlan wlan;
       if (wlan.get()) {
         WlanDisconnect(wlan.get(), &card, nullptr);
@@ -339,6 +350,7 @@ winrt::fire_and_forget WifiJoin::Join(std::string ssid, std::string passphrase, 
     done("cancelled", JoinedNetwork{});
     co_return;
   }
+  life->joining.store(false);
   if (!error) {
     profile_ = profile;
     ssid_ = ssid;
@@ -349,6 +361,13 @@ winrt::fire_and_forget WifiJoin::Join(std::string ssid, std::string passphrase, 
 }
 
 winrt::fire_and_forget WifiJoin::Rejoin(std::function<void(bool joined)> done) {
+  try {
+    co_await RejoinAsync(std::move(done));
+  } catch (...) {
+  }
+}
+
+winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<void(bool joined)> done) {
   winrt::apartment_context ui;
   auto life = life_;
   const uint64_t my_gen = ++life->gen;
@@ -357,23 +376,27 @@ winrt::fire_and_forget WifiJoin::Rejoin(std::function<void(bool joined)> done) {
   const GUID card = card_;
   bool joined = false;
   if (!profile.empty()) {
-    co_await winrt::resume_background();
-    if (!life->alive.load() || life->gen.load() != my_gen) co_return;
-    Wlan wlan;
-    if (wlan.get() && wlan.RadioOn(card)) {
-      using clock = std::chrono::steady_clock;
-      if (wlan.Connected(card) != profile) {
-        int attempts = 0;
-        joined = ConnectWithin(wlan, card, profile, ssid, clock::now() + std::chrono::seconds(15), attempts);
-        if (joined && life->alive.load() && life->gen.load() == my_gen) {
-          auto until = clock::now() + std::chrono::seconds(10);
-          while (life->alive.load() && life->gen.load() == my_gen && !AddressOf(card) && clock::now() < until) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    try {
+      co_await winrt::resume_background();
+      if (life->Active(my_gen)) {
+        Wlan wlan;
+        if (wlan.get() && wlan.RadioOn(card) && wlan.Connected(card) != profile) {
+          using clock = std::chrono::steady_clock;
+          int attempts = 0;
+          joined = ConnectWithin(wlan, card, profile, ssid, *life, my_gen,
+                                 clock::now() + std::chrono::seconds(15), attempts);
+          if (joined && life->Active(my_gen)) {
+            auto until = clock::now() + std::chrono::seconds(10);
+            while (life->Active(my_gen) && !AddressOf(card) && clock::now() < until) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            joined = life->Active(my_gen) && AddressOf(card).has_value();
           }
-          joined = life->alive.load() && life->gen.load() == my_gen && AddressOf(card).has_value();
+          std::fprintf(stderr, "wifi: rejoin %s, %d attempt(s)\n", joined ? "done" : "failed", attempts);
         }
-        std::fprintf(stderr, "wifi: rejoin %s, %d attempt(s)\n", joined ? "done" : "failed", attempts);
       }
+    } catch (...) {
+      joined = false;
     }
     co_await ui;
     if (!life->alive.load()) co_return;
@@ -385,7 +408,10 @@ winrt::fire_and_forget WifiJoin::Rejoin(std::function<void(bool joined)> done) {
   done(joined);
 }
 
-void WifiJoin::Leave() {
+void WifiJoin::Leave() { LeaveCurrent(true); }
+
+void WifiJoin::LeaveCurrent(bool clear_joining) {
+  if (clear_joining) life_->joining.store(false);
   ++life_->gen;
   if (profile_.empty()) return;
   Wlan wlan;
