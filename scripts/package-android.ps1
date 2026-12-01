@@ -23,6 +23,9 @@ if (-not (Test-Path (Join-Path $root "app\android\key.properties"))) {
 # decision of 29 October 2026, J6c).
 Push-Location (Join-Path $root "app")
 try {
+    # The Dart packages of pubspec.lock, and no other version (lot C of the audit, H-21).
+    flutter pub get --enforce-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "flutter pub get --enforce-lockfile failed: pubspec.lock does not match" }
     flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm
     if ($LASTEXITCODE -ne 0) { throw "flutter build apk failed" }
 } finally { Pop-Location }

@@ -1,0 +1,13 @@
+# The workflows' actions are pinned by commit (lot C of the audit, H-21): Dependabot proposes
+# their new versions, the commit and its version comment together, in one pull request a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

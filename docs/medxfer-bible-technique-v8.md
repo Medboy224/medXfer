@@ -1098,7 +1098,7 @@ En J4a, `xfer bench ladder` mesure R1 à R4 entre deux appareils : le côté `--
 ### 17.5 Injection de fautes
 | Id | Exigence | Statut |
 |---|---|---|
-| `DEV-10` | `faultconn` enveloppe une `net.Conn` avec un plan déterministe (graine fixe) : latence, gigue, débit maximal, coupure après N octets, remise à zéro de la connexion. `faultfs` enveloppe le stockage : `ENOSPC` après N octets, écriture déchirée (la moitié écrite puis erreur), `fsync` qui ment, écriture lente (délai par écriture). Ces paquets portent l'étiquette `diag`. Un test de CI vérifie qu'ils sont absents du binaire de production. | ✅ |
+| `DEV-10` | `faultconn` enveloppe une `net.Conn` avec un plan déterministe (graine fixe) : latence, gigue, débit maximal, coupure après N octets, remise à zéro de la connexion. `faultfs` enveloppe le stockage : `ENOSPC` après N octets, écriture déchirée (la moitié écrite puis erreur), `fsync` qui ment, écriture lente (délai par écriture). Ces paquets portent l'étiquette `diag`. Un test de CI vérifie qu'ils sont absents du binaire de production, et des dépendances de la bibliothèque de l'application (`cmd/libmedxfer`, audit du 29 novembre, M-26 : `scripts/check-prod-binary.sh`). | ✅ |
 
 ```go
 c := faultconn.Wrap(conn, faultconn.Plan{

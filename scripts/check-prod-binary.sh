@@ -17,6 +17,12 @@ deps=$(go list -deps "$@" ./cmd/xfer)
 if bad=$(grep -E "$forbidden" <<<"$deps"); then
   echo "Paquets interdits dans les dépendances de cmd/xfer :"; echo "$bad"; status=1
 fi
+# The app's C library, as scripts/build-lib.sh builds it: its tag, and no symbols left to read
+# (-s -w), so its dependencies are checked (lot C of the audit, M-26).
+libdeps=$(CGO_ENABLED=1 go list -deps -tags libmedxfer ./cmd/libmedxfer)
+if bad=$(grep -E "$forbidden" <<<"$libdeps"); then
+  echo "Paquets interdits dans les dépendances de cmd/libmedxfer :"; echo "$bad"; status=1
+fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

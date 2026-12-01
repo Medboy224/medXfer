@@ -15,7 +15,8 @@ version=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' "$root/app/p
 if [ "${MEDXFER_SKIP_BUILD:-}" != 1 ]; then
   bash "$root/scripts/build-lib.sh"
   bash "$root/scripts/stage-app-native.sh"
-  (cd "$root/app" && flutter build linux --release)
+  # The Dart packages of pubspec.lock, and no other version (lot C of the audit, H-21).
+  (cd "$root/app" && flutter pub get --enforce-lockfile && flutter build linux --release)
 fi
 
 bundle="$root/app/build/linux/x64/release/bundle"
@@ -66,7 +67,9 @@ deps="$stage/$name/DEPENDANCES.txt"
 } > "$deps"
 
 mkdir -p "$out"
-tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
+# Owned by root in the archive: unpacked by root, the files would keep the builder's user, and
+# another user of the system with that number could change the app (lot C of the audit, M-26).
+tar --owner=0 --group=0 --numeric-owner -C "$stage" -czf "$out/$name.tar.gz" "$name"
 ls -l "$out/$name.tar.gz"
 sha256sum "$out/$name.tar.gz"
 cat "$deps"
