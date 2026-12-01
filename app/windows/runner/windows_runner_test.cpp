@@ -1,3 +1,4 @@
+#include "ble_state.h"
 #include "com_guard.h"
 #include "wifi_join_state.h"
 
@@ -119,12 +120,66 @@ void TestWifiJoinCancellationAndState() {
   Check(!life.ShouldCleanupOnCancel(), "TestWifiJoinLifeSupersede", "superseded join must not undo replacing join");
 }
 
+void TestBleAsyncResetAndBounds() {
+  // H-20d & M-16: Stop() invalidates Start(), and async failure resets active generation only.
+  BleAsyncState state;
+  const uint64_t g1 = state.BeginStart();
+  state.MarkAdvertising(g1, true);
+  state.MarkScanning(g1, true);
+  state.Stop();
+  const uint64_t g2 = state.BeginStart();
+  state.MarkAdvertising(g2, true);
+  state.MarkScanning(g2, true);
+  state.OnAdvertiseAborted(g1);
+  state.OnScanAborted(g1);
+  Check(state.advertising && state.scanning, "TestBleAsyncStaleGen", "stale gen must not clear state");
+  state.OnAdvertiseAborted(g2);
+  state.OnScanAborted(g2);
+  Check(!state.advertising && !state.scanning, "TestBleAsyncCurrentGen", "async failures must reset state");
+
+  // M-16: BleSeenCache caps seen_at, address_type, and holds at kMaxSeenAddresses.
+  BleSeenCache cache;
+  for (uint64_t i = 0; i < kMaxSeenAddresses + 25; ++i) {
+    bool news = false;
+    bool said = false;
+    cache.Record(0x1000 + i, static_cast<int64_t>(i + 1), static_cast<int>(i % 2), i % 3 == 0,
+                 1000, news, said);
+  }
+  Check(cache.Size() == kMaxSeenAddresses && !cache.Contains(0x1000) &&
+            cache.Contains(0x1000 + kMaxSeenAddresses + 24),
+        "TestBleSeenCacheBound", "cache must stay capped and evict oldest entry");
+
+  // H-20d / M-16: ParseBleHexAddress rejects held/invalid IDs; EvictIdleClientIfFull caps clients_.
+  uint64_t parsed = 0;
+  Check(!ParseBleHexAddress("BluetoothLE#dev-01", parsed) && !ParseBleHexAddress("not_hex", parsed) &&
+            !ParseBleHexAddress("", parsed) && ParseBleHexAddress("001122aabbcc", parsed) &&
+            parsed == 0x001122aabbccULL,
+        "TestParseBleHexAddress", "must reject #/invalid strings and parse 48-bit hex");
+  struct FakeClient {
+    bool busy = false;
+    bool closed = false;
+    void Close() { closed = true; }
+  };
+  std::map<std::string, std::shared_ptr<FakeClient>> clients;
+  for (size_t i = 0; i < kMaxClients; ++i) {
+    auto c = std::make_shared<FakeClient>();
+    c->busy = (i != 0);
+    clients["dev_" + std::to_string(i)] = c;
+  }
+  Check(EvictIdleClientIfFull(clients, kMaxClients) && clients.size() == kMaxClients - 1,
+        "TestEvictIdleClient", "must evict one idle client at capacity");
+  clients["dev_new"] = std::make_shared<FakeClient>();
+  clients["dev_new"]->busy = true;
+  Check(!EvictIdleClientIfFull(clients, kMaxClients), "TestEvictAllBusyClients", "must reject when all busy");
+}
+
 }  // namespace
 
 int main() {
   TestScopedComApartmentOrder();
   TestScopedDeferralAndExceptionSafety();
   TestWifiJoinCancellationAndState();
+  TestBleAsyncResetAndBounds();
   if (failures == 0) {
     std::printf("ALL PASSED (windows_runner_test)\n");
     return 0;
