@@ -73,8 +73,8 @@ class _FakeHotspot implements Hotspot {
   /// A radio at 2.4 GHz only, as the TECNO BF6's (WP-D.4).
   bool only24 = false;
 
-  /// Answers of [rejoin], one per call, then false: whether it joined again (Windows).
-  final rejoins = <bool>[];
+  /// Answers of [rejoin], one per call, then [Rejoined.notYet].
+  final rejoins = <Rejoined>[];
   int joinedHandle = 643355824141;
   final log = <String>[];
 
@@ -116,9 +116,9 @@ class _FakeHotspot implements Hotspot {
   Future<void> leave() async => log.add('leave');
 
   @override
-  Future<bool> rejoin() async {
+  Future<Rejoined> rejoin() async {
     log.add('rejoin');
-    return rejoins.isEmpty ? false : rejoins.removeAt(0);
+    return rejoins.isEmpty ? Rejoined.notYet : rejoins.removeAt(0);
   }
 
   @override
@@ -196,7 +196,7 @@ class _DesktopHotspot implements Hotspot {
   Future<void> leave() async => log.add('leave');
 
   @override
-  Future<bool> rejoin() async => false;
+  Future<Rejoined> rejoin() async => Rejoined.notYet;
 
   @override
   Future<int> joinedNetwork() async => 0;
@@ -986,7 +986,7 @@ void main() {
     final core = _core()
       ..on('set_network_info', (_) => const FakeAnswer())
       ..on('pair_uri', (_) => const FakeAnswer());
-    final h = _FakeHotspot()..rejoins.add(true);
+    final h = _FakeHotspot()..rejoins.add(Rejoined.back);
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
     await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
@@ -1003,6 +1003,45 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 70));
     expect(h.log.where((x) => x == 'rejoin'), hasLength(checks));
     expect(h.log, isNot(contains('leave')));
+  });
+
+  test('#423: on a network the user chose, the joined one is given up, never taken back', () async {
+    final old = Connection.rejoinEvery;
+    Connection.rejoinEvery = const Duration(milliseconds: 20);
+    addTearDown(() => Connection.rejoinEvery = old);
+    final core = _core()
+      ..on('set_network_info', (_) => const FakeAnswer())
+      ..on('pair_uri', (_) => const FakeAnswer());
+    final h = _FakeHotspot()..rejoins.add(Rejoined.userElsewhere);
+    final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
+    c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'A57'}));
+    c.take(const CoreEvent('reconnecting', data: {}));
+    await _until(() => h.log.contains('leave'));
+    expect(h.log.last, 'leave', reason: 'the joined network given up');
+    expect(c.joining, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 70));
+    expect(h.log.where((x) => x == 'rejoin'), hasLength(1), reason: 'the user\'s network never taken back');
+  });
+
+  test('#423: a joined network not around rejoinGoneAfter checks in a row is left', () async {
+    final old = Connection.rejoinEvery;
+    Connection.rejoinEvery = const Duration(milliseconds: 20);
+    addTearDown(() => Connection.rejoinEvery = old);
+    final core = _core()
+      ..on('set_network_info', (_) => const FakeAnswer())
+      ..on('pair_uri', (_) => const FakeAnswer());
+    final h = _FakeHotspot()
+      ..rejoins.addAll([Rejoined.gone, Rejoined.gone, Rejoined.notYet, Rejoined.gone, Rejoined.gone, Rejoined.gone]);
+    final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
+    c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'A57'}));
+    c.take(const CoreEvent('reconnecting', data: {}));
+    await _until(() => h.log.contains('leave'));
+    expect(h.log.where((x) => x == 'rejoin'), hasLength(6), reason: 'seen once in between: counted again from zero');
+    expect(c.joining, isFalse);
+    await Future<void>.delayed(const Duration(milliseconds: 70));
+    expect(h.log.where((x) => x == 'rejoin'), hasLength(6), reason: 'no more attempts once left');
   });
 
   test('a disconnect asked for leaves the joined network without joining it again', () async {
@@ -1174,7 +1213,7 @@ void main() {
         ..on('set_network_info', (_) => const FakeAnswer())
         ..on('pair_uri', (_) => const FakeAnswer());
       final net = _AndroidNetwork();
-      final h = _FakeHotspot()..rejoins.addAll([false, true]);
+      final h = _FakeHotspot()..rejoins.addAll([Rejoined.notYet, Rejoined.back]);
       final c = Connection(core, network: net, hotspot: h);
       addTearDown(c.dispose);
 

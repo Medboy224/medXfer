@@ -71,6 +71,36 @@ class Wlan {
     return five;
   }
 
+  // What the card is doing; when connected, its profile and whether the user chose it (Windows'
+  // own connections are "auto").
+  CardNow Now(const GUID& card, std::wstring& connected, bool& by_user) const {
+    connected.clear();
+    by_user = false;
+    DWORD size = 0;
+    WLAN_INTERFACE_STATE* s = nullptr;
+    if (WlanQueryInterface(h_, &card, wlan_intf_opcode_interface_state, nullptr, &size, reinterpret_cast<void**>(&s), nullptr) == ERROR_SUCCESS && s) {
+      const WLAN_INTERFACE_STATE state = *s;
+      WlanFreeMemory(s);
+      if (state == wlan_interface_state_associating || state == wlan_interface_state_discovering ||
+          state == wlan_interface_state_authenticating) {
+        return CardNow::kConnecting;
+      }
+    }
+    WLAN_CONNECTION_ATTRIBUTES* c = nullptr;
+    size = 0;
+    if (WlanQueryInterface(h_, &card, wlan_intf_opcode_current_connection, nullptr, &size, reinterpret_cast<void**>(&c), nullptr) != ERROR_SUCCESS || !c) {
+      return CardNow::kDisconnected;
+    }
+    CardNow now = CardNow::kDisconnected;
+    if (c->isState == wlan_interface_state_connected) {
+      now = CardNow::kConnected;
+      connected = c->strProfileName;
+      by_user = c->wlanConnectionMode != wlan_connection_mode_auto;
+    }
+    WlanFreeMemory(c);
+    return now;
+  }
+
   // The profile of the network the card is connected to; empty for none.
   std::wstring Connected(const GUID& card) const {
     DWORD size = 0;
@@ -360,31 +390,66 @@ winrt::Windows::Foundation::IAsyncAction WifiJoin::JoinAsync(std::string ssid, s
   done(error, joined);
 }
 
-winrt::fire_and_forget WifiJoin::Rejoin(std::function<void(bool joined)> done) {
+winrt::fire_and_forget WifiJoin::Rejoin(std::function<void(std::string status)> done) {
   try {
     co_await RejoinAsync(std::move(done));
   } catch (...) {
   }
 }
 
-winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<void(bool joined)> done) {
+winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<void(std::string status)> done) {
   winrt::apartment_context ui;
   auto life = life_;
   const uint64_t my_gen = ++life->gen;
   const std::wstring profile = profile_;
   const std::string ssid = ssid_;
   const GUID card = card_;
-  bool joined = false;
+  std::string status = "on";  // on the joined network, or none joined
   if (!profile.empty()) {
     try {
       co_await winrt::resume_background();
       if (life->Active(my_gen)) {
         Wlan wlan;
-        if (wlan.get() && wlan.RadioOn(card) && wlan.Connected(card) != profile) {
+        // Looked at before each attempt: a connection the user starts meanwhile is never cut (#423).
+        auto move = [&]() {
+          std::wstring connected;
+          bool by_user = false;
+          const CardNow now = wlan.Now(card, connected, by_user);
+          return RejoinMoveFor(now, connected, profile, by_user);
+        };
+        if (!wlan.get() || !wlan.RadioOn(card)) {
+          status = "failed";
+        } else if (const RejoinMove first = move(); first != RejoinMove::kTry) {
+          status = first == RejoinMove::kStay ? "on" : first == RejoinMove::kLeaveBe ? "busy" : "user";
+        } else {
           using clock = std::chrono::steady_clock;
           int attempts = 0;
-          joined = ConnectWithin(wlan, card, profile, ssid, *life, my_gen,
-                                 clock::now() + std::chrono::seconds(15), attempts);
+          std::string stopped;
+          bool joined = ConnectWithinLoop(
+              [&]() { return life->Active(my_gen); },
+              [&]() { return wlan.Connected(card) == profile; },
+              [&]() { return wlan.Visible(card, ssid); },
+              [&]() { wlan.Scan(card, ssid); },
+              [&]() {
+                // A connection to a network not listed fails, and cancels any other under way.
+                if (!wlan.Visible(card, ssid)) {
+                  stopped = "gone";
+                  return false;
+                }
+                switch (move()) {
+                  case RejoinMove::kLeaveBe:
+                    stopped = "busy";
+                    return false;
+                  case RejoinMove::kUserChose:
+                    stopped = "user";
+                    return false;
+                  default:
+                    return wlan.Connect(card, profile);
+                }
+              },
+              [](std::chrono::milliseconds d) { std::this_thread::sleep_for(d); },
+              []() { return clock::now(); },
+              clock::now() + std::chrono::seconds(15), attempts);
           if (joined && life->Active(my_gen)) {
             auto until = clock::now() + std::chrono::seconds(10);
             while (life->Active(my_gen) && !AddressOf(card) && clock::now() < until) {
@@ -392,20 +457,21 @@ winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<voi
             }
             joined = life->Active(my_gen) && AddressOf(card).has_value();
           }
-          std::fprintf(stderr, "wifi: rejoin %s, %d attempt(s)\n", joined ? "done" : "failed", attempts);
+          status = joined ? "joined" : !stopped.empty() ? stopped : wlan.Visible(card, ssid) ? "failed" : "gone";
+          std::fprintf(stderr, "wifi: rejoin %s, %d attempt(s)\n", status.c_str(), attempts);
         }
       }
     } catch (...) {
-      joined = false;
+      status = "failed";
     }
     co_await ui;
     if (!life->alive.load()) co_return;
     if (life->gen.load() != my_gen) {
-      done(false);
+      done("failed");
       co_return;
     }
   }
-  done(joined);
+  done(status);
 }
 
 void WifiJoin::Leave() { LeaveCurrent(true); }
@@ -416,9 +482,13 @@ void WifiJoin::LeaveCurrent(bool clear_joining) {
   if (profile_.empty()) return;
   Wlan wlan;
   if (wlan.get()) {
-    WlanDisconnect(wlan.get(), &card_, nullptr);
+    std::wstring connected;
+    bool by_user = false;
+    const CardNow now = wlan.Now(card_, connected, by_user);
+    const bool takes = LeaveTakesCard(now, connected, profile_);
+    if (takes) WlanDisconnect(wlan.get(), &card_, nullptr);
     WlanDeleteProfile(wlan.get(), &card_, profile_.c_str(), nullptr);
-    if (!previous_.empty() && previous_ != profile_) wlan.Connect(card_, previous_);
+    if (takes && !previous_.empty() && previous_ != profile_) wlan.Connect(card_, previous_);
   }
   profile_.clear();
   ssid_.clear();

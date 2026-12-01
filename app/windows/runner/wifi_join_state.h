@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 // Shared lifetime and cancellation state for WifiJoin coroutines (#379, H-20).
 struct WifiJoinLife {
@@ -42,6 +43,33 @@ bool ConnectWithinLoop(ActiveFn active, ConnectedFn is_connected, VisibleFn is_v
     }
   }
   return active() && is_connected();
+}
+
+// What the card is doing when a rejoin looks at it.
+enum class CardNow { kDisconnected, kConnecting, kConnected };
+
+// What a rejoin does about it (#423).
+enum class RejoinMove {
+  kStay,       // on the joined network already
+  kLeaveBe,    // a connection under way, the user's or Windows': never cut
+  kUserChose,  // on a network the user chose: given back to the app, which gives up the joined one
+  kTry,        // off it, by Windows' own choice (#346) or a cut: joined again
+};
+
+// The rejoin's move: [connected] is the profile the card is on ("" for none), [ours] the joined
+// network's, [by_user] whether the user chose the network it is on (Windows' own are "auto").
+inline RejoinMove RejoinMoveFor(CardNow now, const std::wstring& connected, const std::wstring& ours,
+                                bool by_user) {
+  if (now == CardNow::kConnecting) return RejoinMove::kLeaveBe;
+  if (now == CardNow::kConnected && connected == ours) return RejoinMove::kStay;
+  if (now == CardNow::kConnected && by_user) return RejoinMove::kUserChose;
+  return RejoinMove::kTry;
+}
+
+// Whether leaving the joined network takes the card back: only when it is on that network, or
+// on none. On a network the user chose since, or connecting to one, it stays there (#423).
+inline bool LeaveTakesCard(CardNow now, const std::wstring& connected, const std::wstring& ours) {
+  return now != CardNow::kConnecting && (connected.empty() || connected == ours);
 }
 
 #endif  // RUNNER_WIFI_JOIN_STATE_H_

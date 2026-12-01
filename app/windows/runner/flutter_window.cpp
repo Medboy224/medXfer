@@ -107,9 +107,9 @@ bool FlutterWindow::OnCreate() {
     } else if (call.method_name() == "rejoin") {
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
       auto alive = alive_;
-      wifi_join_.Rejoin([reply, alive](bool joined) {
+      wifi_join_.Rejoin([reply, alive](std::string status) {
         if (!alive->load()) return;
-        reply->Success(flutter::EncodableValue(joined));
+        reply->Success(flutter::EncodableValue(status));
       });
     } else if (call.method_name() == "alive") {
       result->Success(flutter::EncodableValue(hotspot_.Alive()));
