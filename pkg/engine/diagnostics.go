@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Medboy224/medXfer/pkg/netbind"
 )
 
 // DiskBenchResult contains detailed metrics for a storage benchmark
@@ -170,6 +172,10 @@ func BenchmarkDisk(dir string, sizeBytes int64) (*DiskBenchResult, error) {
 	}, nil
 }
 
+// burstSpan bounds a whole burst, in read timeouts: a peer that sends a byte now and then
+// holds the read no longer (M-15). What came by then gives the speed.
+const burstSpan = 15
+
 // RunNetworkBurstServer starts an in-memory TCP drain listener on bind, at a port of its own.
 // It accepts one connection from peer, reads sizeBytes (or until EOF/timeout), closes the
 // connection, and reports speed. A connection from any other address is closed unread.
@@ -206,10 +212,15 @@ func RunNetworkBurstServer(bind, peer string, sizeBytes int64, timeout time.Dura
 		buf := make([]byte, 128*1024)
 		var totalRead int64
 		start := time.Now()
+		end := start.Add(burstSpan * timeout)
 
 		for totalRead < sizeBytes {
 			if timeout > 0 {
-				_ = conn.SetReadDeadline(time.Now().Add(timeout))
+				dl := time.Now().Add(timeout)
+				if dl.After(end) {
+					dl = end
+				}
+				_ = conn.SetReadDeadline(dl)
 			}
 			n, rErr := conn.Read(buf)
 			if n > 0 {
@@ -218,6 +229,9 @@ func RunNetworkBurstServer(bind, peer string, sizeBytes int64, timeout time.Dura
 			if rErr != nil {
 				if rErr == io.EOF {
 					break
+				}
+				if timeout > 0 && totalRead > 0 && !time.Now().Before(end) {
+					break // the whole burst's bound: the speed of what came
 				}
 				return 0, fmt.Errorf("net bench read error: %w", rErr)
 			}
@@ -250,8 +264,9 @@ func acceptFrom(ln net.Listener, peer net.IP) (net.Conn, error) {
 
 // RunNetworkBurstClient connects to targetAddr and pushes sizeBytes of memory buffer at maximum speed.
 func RunNetworkBurstClient(targetAddr string, sizeBytes int64, timeout time.Duration) (float64, error) {
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.Dial("tcp4", targetAddr)
+	// On the network the session uses (netbind), as its other connections: on a phone, a Wi-Fi
+	// without Internet would else send it by mobile data (M-15).
+	conn, err := netbind.Dialer(timeout).Dial("tcp4", targetAddr)
 	if err != nil {
 		return 0, fmt.Errorf("failed to dial net bench target: %w", err)
 	}
