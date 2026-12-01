@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <windows.h>
 
+#include "com_guard.h"
 #include "firewall.h"
 #include "flutter_window.h"
 #include "utils.h"
@@ -14,9 +15,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const bool apply_firewall = IsFirewallAllowCommand(argc, argv);
   if (argv) ::LocalFree(argv);
   if (apply_firewall) {
-    const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool ok = SUCCEEDED(hr) && FirewallApplyAllow();
-    if (SUCCEEDED(hr)) ::CoUninitialize();
+    ScopedComApartment com;
+    const bool ok = com.ok() && FirewallApplyAllow();
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
   }
 
@@ -26,9 +26,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // Initialize COM before window/controller creation so destructors run before CoUninitialize (#379, H-20).
+  ScopedComApartment com;
 
   flutter::DartProject project(L"data");
 
@@ -51,6 +50,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
   return EXIT_SUCCESS;
 }

@@ -45,7 +45,9 @@ bool FlutterWindow::OnCreate() {
       };
       // Answered once the group runs, the window drawing meanwhile.
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
-      hotspot_.Start(text("ssid"), text("passphrase"), [reply](std::optional<HotspotError> error, HotspotInterface group) {
+      auto alive = alive_;
+      hotspot_.Start(text("ssid"), text("passphrase"), [reply, alive](std::optional<HotspotError> error, HotspotInterface group) {
+        if (!alive->load()) return;
         if (error) {
           reply->Error(error->code, error->message);
           return;
@@ -82,8 +84,10 @@ bool FlutterWindow::OnCreate() {
       auto band = text("band");
       std::string ssid = text("ssid");
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
+      auto alive = alive_;
       wifi_join_.Join(ssid, text("passphrase"), security, band.empty() ? 0 : band[0],
-                      [reply, ssid](std::optional<std::string> error, JoinedNetwork joined) {
+                      [reply, alive, ssid](std::optional<std::string> error, JoinedNetwork joined) {
+        if (!alive->load()) return;
         if (error) {
           reply->Error(*error, *error);
           return;
@@ -102,12 +106,20 @@ bool FlutterWindow::OnCreate() {
       result->Success();
     } else if (call.method_name() == "rejoin") {
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
-      wifi_join_.Rejoin([reply](bool joined) { reply->Success(flutter::EncodableValue(joined)); });
+      auto alive = alive_;
+      wifi_join_.Rejoin([reply, alive](bool joined) {
+        if (!alive->load()) return;
+        reply->Success(flutter::EncodableValue(joined));
+      });
     } else if (call.method_name() == "alive") {
       result->Success(flutter::EncodableValue(hotspot_.Alive()));
     } else if (call.method_name() == "wifiOn" || call.method_name() == "turnWifiOn") {
       std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
-      auto answer = [reply](bool on) { reply->Success(flutter::EncodableValue(on)); };
+      auto alive = alive_;
+      auto answer = [reply, alive](bool on) {
+        if (!alive->load()) return;
+        reply->Success(flutter::EncodableValue(on));
+      };
       if (call.method_name() == "wifiOn") {
         WifiRadioOn(answer);
       } else {
@@ -185,8 +197,8 @@ bool FlutterWindow::OnCreate() {
   ble_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "dev.medxfer.app/ble",
       &flutter::StandardMethodCodec::GetInstance());
-  ble_ = std::make_unique<Ble>([this](const std::string& event, flutter::EncodableMap args) {
-    if (!ble_channel_) return;
+  ble_ = std::make_unique<Ble>([this, alive = alive_](const std::string& event, flutter::EncodableMap args) {
+    if (!alive->load() || !ble_channel_) return;
     args[flutter::EncodableValue("event")] = flutter::EncodableValue(event);
     ble_channel_->InvokeMethod("event", std::make_unique<flutter::EncodableValue>(std::move(args)));
   });
@@ -214,8 +226,12 @@ bool FlutterWindow::OnCreate() {
     };
     const auto& m = call.method_name();
     std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> reply = std::move(result);
+    auto alive = alive_;
     if (m == "enabled" || m == "turnOn") {
-      auto answer = [reply](bool on) { reply->Success(flutter::EncodableValue(on)); };
+      auto answer = [reply, alive](bool on) {
+        if (!alive->load()) return;
+        reply->Success(flutter::EncodableValue(on));
+      };
       if (m == "enabled") {
         ble_->Enabled(answer);
       } else {
@@ -224,7 +240,8 @@ bool FlutterWindow::OnCreate() {
     } else if (m == "permission" || m == "granted") {
       reply->Success(flutter::EncodableValue(true));  // a desktop program asks none
     } else if (m == "start") {
-      ble_->Start(flag("advertise"), flag("scan"), [reply](std::optional<std::string> error) {
+      ble_->Start(flag("advertise"), flag("scan"), [reply, alive](std::optional<std::string> error) {
+        if (!alive->load()) return;
         if (error) {
           reply->Error(*error, *error);
         } else {
@@ -238,7 +255,8 @@ bool FlutterWindow::OnCreate() {
       ble_->Reply(text("conn"), bytes("data"));
       reply->Success();
     } else if (m == "exchange") {
-      ble_->Exchange(text("device"), bytes("data"), [reply](std::optional<std::string> error, std::vector<uint8_t> answer) {
+      ble_->Exchange(text("device"), bytes("data"), [reply, alive](std::optional<std::string> error, std::vector<uint8_t> answer) {
+        if (!alive->load()) return;
         if (error) {
           reply->Error("exchange", *error);
         } else {
@@ -306,7 +324,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 
