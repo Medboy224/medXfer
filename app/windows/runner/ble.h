@@ -19,6 +19,8 @@
 #include <winrt/Windows.Devices.Radios.h>
 #include <winrt/Windows.Foundation.h>
 
+#include "ble_state.h"
+
 // The path by BLE (bible §6.6, WP-D.3 of the J6d plan), Windows' side: the same channel as
 // Android's Ble.kt (lib/platform/ble.dart). This computer advertises medXfer's service, its UUID
 // alone and hidden (no computer name, a random address: WP-D.0); answers the devices that connect
@@ -69,6 +71,7 @@ class Ble {
   struct Gate {
     std::mutex mu;
     std::atomic<bool> alive{true};
+    std::atomic<uint64_t> gen{0};
     std::optional<winrt::apartment_context> ui;
   };
 
@@ -89,7 +92,9 @@ class Ble {
   winrt::fire_and_forget EmitOnUi(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate);
   void WatchRadio(winrt::Windows::Devices::Radios::Radio const& radio, std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate);
-  Served& ServedLocked(const winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattSession& session);
+  winrt::fire_and_forget OnAdvertiseStopped(uint64_t start_gen, bool aborted, int32_t code, std::shared_ptr<Gate> gate);
+  winrt::fire_and_forget OnScanStopped(uint64_t start_gen, bool aborted, int32_t code, std::shared_ptr<Gate> gate);
+  Served* ServedLocked(const winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattSession& session);
 
   Emit emit_;
   std::shared_ptr<Gate> gate_ = std::make_shared<Gate>();
@@ -102,18 +107,16 @@ class Ble {
   // The service, kept from one Start to the next: only its advertisement stops (Stop).
   winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProvider provider_{nullptr};
   winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattLocalCharacteristic call_{nullptr};
-  bool advertising_ = false;
   winrt::Windows::Devices::Bluetooth::Advertisement::BluetoothLEAdvertisementWatcher watcher_{nullptr};
+  winrt::event_token watcher_received_token_{};
+  winrt::event_token watcher_stopped_token_{};
+  BleAsyncState async_state_;
 
   // Protected by gate_->mu: the server's events come on Windows' threads.
   std::map<std::string, std::shared_ptr<Served>> served_;
-  std::map<uint64_t, int64_t> seen_at_;  // ms of the last "seen" of each address
-  // The type of each address seen (BluetoothAddressType: 0 public, 1 random), for Exchange to
-  // connect to it as advertised: a phone's address is random, which the address alone does not say.
-  std::map<uint64_t, int> address_type_;
+  BleSeenCache seen_cache_;
   std::map<std::string, std::shared_ptr<Client>> clients_;
   std::map<std::string, std::shared_ptr<Held>> held_;  // by the phone's conn
-  std::map<uint64_t, bool> holds_;  // the addresses whose scan response says they connect to computers
 };
 
 #endif  // RUNNER_BLE_H_
