@@ -139,6 +139,24 @@ class Wlan {
     return seen;
   }
 
+  // When [ssid] last answered, as a FILETIME count (FileTimeNow); 0 for never. Visible's list
+  // keeps a network gone for about 2 minutes; this tells it from one heard since a scan (#423).
+  uint64_t LastSeen(const GUID& card, const std::string& ssid) const {
+    WLAN_BSS_LIST* bss = nullptr;
+    if (WlanGetNetworkBssList(h_, &card, nullptr, dot11_BSS_type_any, FALSE, nullptr, &bss) != ERROR_SUCCESS || !bss) {
+      return 0;
+    }
+    uint64_t last = 0;
+    for (DWORD i = 0; i < bss->dwNumberOfItems; i++) {
+      const DOT11_SSID& s = bss->wlanBssEntries[i].dot11Ssid;
+      if (s.uSSIDLength == ssid.size() && std::memcmp(s.ucSSID, ssid.data(), ssid.size()) == 0) {
+        last = std::max<uint64_t>(last, bss->wlanBssEntries[i].ullHostTimestamp);
+      }
+    }
+    WlanFreeMemory(bss);
+    return last;
+  }
+
   // A scan for [ssid] alone: quicker to find a new network, a 5 GHz one above all.
   void Scan(const GUID& card, const std::string& ssid) const {
     DOT11_SSID s{};
@@ -245,6 +263,13 @@ std::optional<JoinedNetwork> AddressOf(const GUID& card) {
     }
   }
   return std::nullopt;
+}
+
+// The time as Wlan::LastSeen counts it: 100 ns intervals since 1601.
+uint64_t FileTimeNow() {
+  FILETIME ft;
+  GetSystemTimeAsFileTime(&ft);
+  return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 }
 
 // Connects [card] to [profile] by [until]: [ssid] scanned for until Windows lists it, then
@@ -425,14 +450,20 @@ winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<voi
           using clock = std::chrono::steady_clock;
           int attempts = 0;
           std::string stopped;
+          // Around only when it answered since a scan of ours: Visible's list keeps one gone.
+          uint64_t scanned = FileTimeNow();
+          auto heard = [&]() { return wlan.LastSeen(card, ssid) >= scanned; };
           bool joined = ConnectWithinLoop(
               [&]() { return life->Active(my_gen); },
               [&]() { return wlan.Connected(card) == profile; },
-              [&]() { return wlan.Visible(card, ssid); },
-              [&]() { wlan.Scan(card, ssid); },
+              heard,
               [&]() {
-                // A connection to a network not listed fails, and cancels any other under way.
-                if (!wlan.Visible(card, ssid)) {
+                scanned = FileTimeNow();
+                wlan.Scan(card, ssid);
+              },
+              [&]() {
+                // A connection to a network not around fails, and cancels any other under way.
+                if (!heard()) {
                   stopped = "gone";
                   return false;
                 }
@@ -457,7 +488,7 @@ winrt::Windows::Foundation::IAsyncAction WifiJoin::RejoinAsync(std::function<voi
             }
             joined = life->Active(my_gen) && AddressOf(card).has_value();
           }
-          status = joined ? "joined" : !stopped.empty() ? stopped : wlan.Visible(card, ssid) ? "failed" : "gone";
+          status = joined ? "joined" : !stopped.empty() ? stopped : heard() ? "failed" : "gone";
           std::fprintf(stderr, "wifi: rejoin %s, %d attempt(s)\n", status.c_str(), attempts);
         }
       }
