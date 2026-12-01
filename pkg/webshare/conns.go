@@ -21,6 +21,10 @@ const (
 // newcomer is not kept out by the other addresses: one of theirs goes instead.
 type connGuard struct {
 	perAddr, total int
+	// shut closes a connection that goes, outside the lock and without waiting: TLS's
+	// close_notify may wait 5 s for a peer that reads nothing, and StateNew comes from the
+	// server's accept loop. nil: closed at once.
+	shut func(net.Conn)
 
 	mu    sync.Mutex
 	conns []*guarded // oldest first
@@ -32,21 +36,39 @@ type guarded struct {
 	state http.ConnState
 }
 
-func newConnGuard() *connGuard { return &connGuard{perAddr: maxConnsPerAddr, total: maxConns} }
+func newConnGuard() *connGuard {
+	return &connGuard{perAddr: maxConnsPerAddr, total: maxConns, shut: func(c net.Conn) { go c.Close() }}
+}
 
 func (g *connGuard) track(c net.Conn, st http.ConnState) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	drop := g.trackLocked(c, st)
+	g.mu.Unlock()
+	for _, x := range drop {
+		if g.shut != nil {
+			g.shut(x)
+		} else {
+			_ = x.Close()
+		}
+	}
+}
+
+// trackLocked records c's state and returns the connections to close.
+func (g *connGuard) trackLocked(c net.Conn, st http.ConnState) (drop []net.Conn) {
 	i := slices.IndexFunc(g.conns, func(x *guarded) bool { return x.c == c })
 	switch st {
 	case http.StateNew:
 		addr := connHost(c)
 		g.conns = append(g.conns, &guarded{c: c, addr: addr, state: st})
-		if g.count(addr) > g.perAddr && !g.closeOldest(addr, c) {
-			g.closeOldest(addr, nil) // all its others serve a request: the newcomer goes
+		if g.count(addr) > g.perAddr {
+			drop = append(drop, g.oldest(addr, c, c)) // all its others serving: the newcomer goes
 		}
-		if len(g.conns) > g.total && !g.closeOldest(addr, c) && !g.closeOldest("", c) {
-			g.closeOldest("", nil)
+		if len(g.conns) > g.total {
+			x := g.oldest(addr, c, nil)
+			if x == nil {
+				x = g.oldest("", c, c)
+			}
+			drop = append(drop, x)
 		}
 	case http.StateActive, http.StateIdle:
 		if i >= 0 {
@@ -57,6 +79,7 @@ func (g *connGuard) track(c net.Conn, st http.ConnState) {
 			g.conns = slices.Delete(g.conns, i, i+1)
 		}
 	}
+	return slices.DeleteFunc(drop, func(x net.Conn) bool { return x == nil })
 }
 
 func (g *connGuard) count(addr string) int {
@@ -69,17 +92,22 @@ func (g *connGuard) count(addr string) int {
 	return n
 }
 
-// closeOldest closes the oldest connection of addr ("": any) that serves no request, but
-// except; it reports whether there was one.
-func (g *connGuard) closeOldest(addr string, except net.Conn) bool {
+// oldest takes out the oldest connection of addr ("": any) that serves no request, other
+// than except; else fallback, taken out too (nil: none).
+func (g *connGuard) oldest(addr string, except, fallback net.Conn) net.Conn {
 	for i, x := range g.conns {
 		if (addr == "" || x.addr == addr) && x.c != except && x.state != http.StateActive {
-			_ = x.c.Close()
 			g.conns = slices.Delete(g.conns, i, i+1)
-			return true
+			return x.c
 		}
 	}
-	return false
+	if fallback != nil {
+		if i := slices.IndexFunc(g.conns, func(x *guarded) bool { return x.c == fallback }); i >= 0 {
+			g.conns = slices.Delete(g.conns, i, i+1)
+			return fallback
+		}
+	}
+	return nil
 }
 
 // connHost is the address c comes from, without its port.
