@@ -173,6 +173,25 @@ void main() {
       expect(calls, ['join', 'leave']);
     });
 
+    test('#423: rejoin reads what WifiJoin::Rejoin found', () async {
+      final answers = <Object?>['joined', 'on', 'busy', 'user', 'gone', 'failed', null];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return answers.removeAt(0);
+      });
+      final h = WindowsHotspot(addressServer: (server, prefix) async => () {});
+      expect([for (var i = 0; i < 7; i++) await h.rejoin()], [
+        Rejoined.back,
+        Rejoined.notYet,
+        Rejoined.notYet,
+        Rejoined.userElsewhere,
+        Rejoined.gone,
+        Rejoined.notYet,
+        Rejoined.notYet,
+      ]);
+      expect(calls, List.filled(7, 'rejoin'));
+    });
+
     test('#343: stop while Windows start is in flight stops a late result without starting DHCP', () async {
       final startGate = Completer<Map<String, Object?>>();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
@@ -367,9 +386,9 @@ void main() {
       addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(rejoinChannel, null));
 
       final h = AndroidHotspot(channel: rejoinChannel);
-      expect(await h.rejoin(), isTrue);
+      expect(await h.rejoin(), Rejoined.back);
       back = false;
-      expect(await h.rejoin(), isFalse);
+      expect(await h.rejoin(), Rejoined.notYet);
       expect(log, ['hotspotRejoin', 'hotspotRejoin']);
     });
   });

@@ -320,6 +320,11 @@ class Connection extends ChangeNotifier {
   Timer? _rejoinTimer;
   bool _rejoining = false;
 
+  /// The joined network not around this many checks in a row is left (#423): its device made
+  /// another, or stopped it.
+  static int rejoinGoneAfter = 3;
+  int _gone = 0;
+
   /// A network created for a device met by BLE that nobody joined is stopped after this long
   /// (BLE-09): it runs only for that device.
   static Duration bleUnjoinedFor = const Duration(minutes: 2);
@@ -887,6 +892,7 @@ class Connection extends ChangeNotifier {
   /// [rejoinEvery] until the session is back or the network left (#346).
   void _keepJoined() {
     if (_joined == null || !hotspot.canJoin) return;
+    if (_rejoinTimer == null) _gone = 0;
     unawaited(_rejoin());
     _rejoinTimer ??= Timer.periodic(rejoinEvery, (_) => unawaited(_rejoin()));
   }
@@ -895,13 +901,21 @@ class Connection extends ChangeNotifier {
     if (_rejoining || _joined == null) return;
     _rejoining = true;
     try {
-      if (await hotspot.rejoin() && _joined != null) {
+      final found = await hotspot.rejoin();
+      if (_joined == null) return;
+      _gone = found == Rejoined.gone ? _gone + 1 : 0;
+      if (found == Rejoined.back) {
         debugPrint('hotspot: joined again');
         await pushNetwork();
         if (_session != null && !_reconnecting) {
           _rejoinTimer?.cancel();
           _rejoinTimer = null;
         }
+      } else if (found == Rejoined.userElsewhere || _gone >= rejoinGoneAfter) {
+        // The network the user chose is kept, and one gone is not chased (#423). The session, if
+        // any, is the core's to redial.
+        debugPrint('hotspot: joined network left, ${found.name}');
+        await leaveJoined();
       }
     } on PlatformException catch (e) {
       debugPrint('hotspot: rejoin failed ${e.code}');

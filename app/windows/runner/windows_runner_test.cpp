@@ -230,6 +230,28 @@ void TestBleFireAndForgetSafety() {
   Check(has_tok && has_rel, "TestBleProviderLifecycle", "adv_status_token_ + ReleaseProvider required");
 }
 
+void TestRejoinMoves() {
+  // #423: a rejoin never cuts a connection under way, nor takes back a network the user chose;
+  // it joins again when Windows went elsewhere on its own (#346).
+  const std::wstring ours = L"medXfer AndroidShare_8856";
+  Check(RejoinMoveFor(CardNow::kConnecting, L"", ours, false) == RejoinMove::kLeaveBe, "TestRejoinMoves",
+        "a connection under way must be left alone");
+  Check(RejoinMoveFor(CardNow::kConnected, ours, ours, true) == RejoinMove::kStay, "TestRejoinMoves",
+        "on the joined network: nothing to do");
+  Check(RejoinMoveFor(CardNow::kConnected, L"AndroidShare_2391", ours, true) == RejoinMove::kUserChose, "TestRejoinMoves",
+        "a network the user chose must not be taken back");
+  Check(RejoinMoveFor(CardNow::kConnected, L"Home", ours, false) == RejoinMove::kTry, "TestRejoinMoves",
+        "a network Windows chose on its own: joined again");
+  Check(RejoinMoveFor(CardNow::kDisconnected, L"", ours, false) == RejoinMove::kTry, "TestRejoinMoves",
+        "on no network: joined again");
+  Check(LeaveTakesCard(CardNow::kDisconnected, L"", ours) && LeaveTakesCard(CardNow::kConnected, ours, ours),
+        "TestLeaveTakesCard", "leaving takes the card back from the joined network, or from none");
+  Check(!LeaveTakesCard(CardNow::kConnected, L"AndroidShare_2391", ours), "TestLeaveTakesCard",
+        "leaving must not take the card from a network the user chose");
+  Check(!LeaveTakesCard(CardNow::kConnecting, L"", ours), "TestLeaveTakesCard",
+        "leaving must not cut a connection under way");
+}
+
 }  // namespace
 
 int main() {
@@ -238,6 +260,7 @@ int main() {
   TestWifiJoinCancellationAndState();
   TestBleAsyncResetAndBounds();
   TestBleFireAndForgetSafety();
+  TestRejoinMoves();
   if (failures == 0) {
     std::printf("ALL PASSED (windows_runner_test)\n");
     return 0;

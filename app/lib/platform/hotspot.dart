@@ -37,6 +37,29 @@ enum WifiBand {
   static WifiBand? ofCode(String? code) => switch (code) { '2' => ghz24, '5' => ghz5, '6' => ghz6, _ => null };
 }
 
+/// What [Hotspot.rejoin] found.
+enum Rejoined {
+  /// Back on the joined network.
+  back,
+
+  /// Not back: already on it, a connection under way left alone, or this attempt failed.
+  notYet,
+
+  /// On a network the user chose since (#423): the joined one is theirs to give up.
+  userElsewhere,
+
+  /// The joined network is not around.
+  gone;
+
+  /// The Windows runner's answer (WifiJoin::Rejoin).
+  static Rejoined ofWindows(Object? status) => switch (status) {
+        'joined' => back,
+        'user' => userElsewhere,
+        'gone' => gone,
+        _ => notYet,
+      };
+}
+
 /// A network created, or joined, by the app.
 class HotspotInfo {
   const HotspotInfo({
@@ -134,9 +157,9 @@ abstract interface class Hotspot {
   Future<void> leave();
 
   /// Joins again the network [join] joined, when this device left it after a loss (Android and
-  /// Windows). Returns true once back on the network; false when already on it or when this
-  /// single attempt did not reconnect (#346).
-  Future<bool> rejoin();
+  /// Windows, #346): one attempt. Never cuts a connection under way nor takes back a network the
+  /// user chose (Windows, #423).
+  Future<Rejoined> rejoin();
 
   /// The joined network's handle, for the core's sockets (pkg/netbind); 0 for none. It changes
   /// when the network, lost, is joined again (Android, J6c).
@@ -249,7 +272,7 @@ class AndroidHotspot implements Hotspot {
 
   /// WifiJoin.rejoin: one reconnect attempt on the saved network request (#346).
   @override
-  Future<bool> rejoin() async => await channel.invokeMethod<bool>('hotspotRejoin') ?? false;
+  Future<Rejoined> rejoin() async => (await channel.invokeMethod<bool>('hotspotRejoin') ?? false) ? Rejoined.back : Rejoined.notYet;
 
   @override
   Future<int> joinedNetwork() async => await channel.invokeMethod<int>('hotspotJoinedNetwork') ?? 0;
@@ -296,7 +319,7 @@ class NoHotspot implements Hotspot {
   Future<void> leave() async {}
 
   @override
-  Future<bool> rejoin() async => false;
+  Future<Rejoined> rejoin() async => Rejoined.notYet;
 
   @override
   Future<int> joinedNetwork() async => 0;
@@ -426,7 +449,7 @@ class WindowsHotspot implements Hotspot {
 
   /// WifiJoin::Rejoin: the network's profile, kept, joined again within 25 s.
   @override
-  Future<bool> rejoin() async => await channel.invokeMethod<bool>('rejoin') ?? false;
+  Future<Rejoined> rejoin() async => Rejoined.ofWindows(await channel.invokeMethod<Object?>('rejoin'));
 
   /// The core's sockets follow Windows' routes: the card that joined is the computer's Wi-Fi.
   @override
@@ -561,7 +584,7 @@ class LinuxHotspot implements Hotspot {
   Future<void> leave() async {}
 
   @override
-  Future<bool> rejoin() async => false;
+  Future<Rejoined> rejoin() async => Rejoined.notYet;
 
   @override
   Future<int> joinedNetwork() async => 0;

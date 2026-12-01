@@ -107,7 +107,7 @@ class _Hotspot implements Hotspot {
   Future<void> leave() async {}
 
   @override
-  Future<bool> rejoin() async => false;
+  Future<Rejoined> rejoin() async => Rejoined.notYet;
   @override
   Future<int> joinedNetwork() async => 0;
   @override
