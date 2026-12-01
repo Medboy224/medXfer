@@ -52,7 +52,10 @@ class ScopedDeferral {
   void CompleteNow() {
     if (!active_) return;
     active_ = false;
-    deferral_.Complete();
+    try {
+      deferral_.Complete();
+    } catch (...) {
+    }
   }
 
   Deferral Release() {

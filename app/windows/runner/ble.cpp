@@ -80,6 +80,17 @@ Windows::Foundation::IAsyncOperation<Radio> BluetoothRadio() {
   co_return co_await adapter.GetRadioAsync();
 }
 
+void ReleaseProvider(GattServiceProvider& p, event_token& tok, bool stop_adv) {
+  if (!p) return;
+  try {
+    if (tok.value != 0) p.AdvertisementStatusChanged(tok);
+    if (stop_adv) p.StopAdvertising();
+  } catch (...) {
+  }
+  tok = {};
+  p = nullptr;
+}
+
 void RevokeWatcher(BluetoothLEAdvertisementWatcher& w, event_token& rec, event_token& stop, bool stop_scan) {
   if (!w) return;
   try {
@@ -161,8 +172,16 @@ Ble::~Ble() {
   }
   radio_ = nullptr;
   Stop();
-  provider_ = nullptr;
-  call_ = nullptr;
+  GattServiceProvider provider{nullptr};
+  event_token adv_token{};
+  {
+    std::lock_guard<std::mutex> lock(gate_->mu);
+    provider = std::move(provider_);
+    adv_token = adv_status_token_;
+    adv_status_token_ = {};
+    call_ = nullptr;
+  }
+  ReleaseProvider(provider, adv_token, false);
 }
 
 void Ble::WatchRadio(Radio const& radio, std::shared_ptr<Gate> gate) {
@@ -180,6 +199,13 @@ void Ble::WatchRadio(Radio const& radio, std::shared_ptr<Gate> gate) {
 }
 
 fire_and_forget Ble::OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate) {
+  try {
+    co_await OnRadioStateChangedAsync(on, std::move(gate));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::OnRadioStateChangedAsync(bool on, std::shared_ptr<Gate> gate) {
   std::optional<apartment_context> ui;
   {
     std::lock_guard<std::mutex> lock(gate->mu);
@@ -192,13 +218,28 @@ fire_and_forget Ble::OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate) {
   last_radio_on_ = on;
   if (!on) {
     Stop();
-    provider_ = nullptr;
-    call_ = nullptr;
+    GattServiceProvider provider{nullptr};
+    event_token adv_token{};
+    {
+      std::lock_guard<std::mutex> lock(gate->mu);
+      provider = std::move(provider_);
+      adv_token = adv_status_token_;
+      adv_status_token_ = {};
+      call_ = nullptr;
+    }
+    ReleaseProvider(provider, adv_token, false);
   }
   emit_("radio", {{V("on"), flutter::EncodableValue(on)}});
 }
 
 fire_and_forget Ble::Enabled(std::function<void(bool on)> done) {
+  try {
+    co_await EnabledAsync(std::move(done));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::EnabledAsync(std::function<void(bool on)> done) {
   apartment_context ui;
   auto gate = gate_;
   {
@@ -219,6 +260,13 @@ fire_and_forget Ble::Enabled(std::function<void(bool on)> done) {
 }
 
 fire_and_forget Ble::TurnOn(std::function<void(bool on)> done) {
+  try {
+    co_await TurnOnAsync(std::move(done));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::TurnOnAsync(std::function<void(bool on)> done) {
   apartment_context ui;
   auto gate = gate_;
   bool on = false;
@@ -238,6 +286,13 @@ fire_and_forget Ble::TurnOn(std::function<void(bool on)> done) {
 }
 
 fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
+  try {
+    co_await StartAsync(advertise, scan, std::move(done));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::StartAsync(bool advertise, bool scan, Done done) {
   apartment_context ui;
   auto gate = gate_;
   uint64_t my_gen = 0;
@@ -263,29 +318,56 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
       co_return;
     }
     WatchRadio(radio, gate);
+    bool has_provider = false, is_advertising = false, has_watcher = false;
+    {
+      std::lock_guard<std::mutex> lock(gate->mu);
+      has_provider = static_cast<bool>(provider_);
+      is_advertising = async_state_.advertising;
+      has_watcher = static_cast<bool>(watcher_);
+    }
     if (!adapter || !adapter.IsLowEnergySupported()) {
       error = "unsupported";
     } else if (!radio || radio.State() != RadioState::On) {
       error = "bluetooth_off";
-    } else if (advertise && !provider_ && !adapter.IsPeripheralRoleSupported()) {
+    } else if (advertise && !has_provider && !adapter.IsPeripheralRoleSupported()) {
       error = "no_advertiser";
     }
     // The service kept from the last start: its advertisement again. A new service would make
     // Windows tell the paired devices their copy of this computer's services is stale, which
     // held the link with the Galaxy A57 30 s (real test of 7 November).
-    if (!error && advertise && provider_ && !async_state_.advertising) {
+    GattServiceProvider existing{nullptr};
+    if (!error && advertise && has_provider && !is_advertising) {
+      std::lock_guard<std::mutex> lock(gate->mu);
+      existing = provider_;
+    }
+    if (existing) {
       try {
-        provider_.StartAdvertising(AdvertisingParameters());
+        existing.StartAdvertising(AdvertisingParameters());
         std::lock_guard<std::mutex> lock(gate->mu);
         async_state_.MarkAdvertising(my_gen, true);
       } catch (...) {
-        provider_ = nullptr;  // lost with the radio: made again below
+        GattServiceProvider drop{nullptr};
+        event_token drop_tok{};
+        {
+          std::lock_guard<std::mutex> lock(gate->mu);
+          drop = std::move(provider_);
+          drop_tok = adv_status_token_;
+          adv_status_token_ = {};
+          call_ = nullptr;
+          has_provider = false;
+        }
+        ReleaseProvider(drop, drop_tok, false);  // lost with the radio: made again below
       }
     }
-    if (!error && advertise && !provider_) {
+    if (!error && advertise && !has_provider) {
       auto created = co_await GattServiceProvider::CreateAsync(kService);
       co_await ui;
       if (stale()) {
+        if (created.Error() == BluetoothError::Success) {
+          auto p = created.ServiceProvider();
+          event_token empty{};
+          ReleaseProvider(p, empty, false);
+        }
         if (gate->alive.load()) done("stopped");
         co_return;
       }
@@ -300,6 +382,8 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
         auto made = co_await provider.Service().CreateCharacteristicAsync(kMessage, p);
         co_await ui;
         if (stale()) {
+          event_token empty{};
+          ReleaseProvider(provider, empty, false);
           if (gate->alive.load()) done("stopped");
           co_return;
         }
@@ -313,7 +397,7 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
           characteristic.ReadRequested([this, gate](auto&&, GattReadRequestedEventArgs const& args) {
             if (gate->alive.load()) OnRead(args, gate);
           });
-          provider.AdvertisementStatusChanged(
+          auto adv_tok = provider.AdvertisementStatusChanged(
               [this, gate, my_gen](auto&&, GattServiceProviderAdvertisementStatusChangedEventArgs const& e) {
                 if (!gate->alive.load()) return;
                 if (e.Status() == GattServiceProviderAdvertisementStatus::Aborted) {
@@ -336,29 +420,50 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
           auto callMade = co_await provider.Service().CreateCharacteristicAsync(kCall, c);
           co_await ui;
           if (stale()) {
+            ReleaseProvider(provider, adv_tok, false);
             if (gate->alive.load()) done("stopped");
             co_return;
           }
+          GattLocalCharacteristic call_char{nullptr};
           if (callMade.Error() == BluetoothError::Success) {
-            call_ = callMade.Characteristic();
-            call_.WriteRequested([this, gate](auto&&, GattWriteRequestedEventArgs const& args) {
+            call_char = callMade.Characteristic();
+            call_char.WriteRequested([this, gate](auto&&, GattWriteRequestedEventArgs const& args) {
               if (gate->alive.load()) OnCallWrite(args, gate);
             });
-            call_.ReadRequested([this, gate](auto&&, GattReadRequestedEventArgs const& args) {
+            call_char.ReadRequested([this, gate](auto&&, GattReadRequestedEventArgs const& args) {
               if (gate->alive.load()) OnCallRead(args, gate);
             });
-            call_.SubscribedClientsChanged([this, gate](auto&&, auto&&) {
+            call_char.SubscribedClientsChanged([this, gate](auto&&, auto&&) {
               if (gate->alive.load()) OnSubscribers(gate);
             });
           }
-          provider.StartAdvertising(AdvertisingParameters());
-          provider_ = provider;
-          std::lock_guard<std::mutex> lock(gate->mu);
-          async_state_.MarkAdvertising(my_gen, true);
+          {
+            std::lock_guard<std::mutex> lock(gate->mu);
+            provider_ = provider;
+            adv_status_token_ = adv_tok;
+            call_ = call_char;
+            async_state_.MarkAdvertising(my_gen, true);
+          }
+          try {
+            provider.StartAdvertising(AdvertisingParameters());
+          } catch (...) {
+            GattServiceProvider drop{nullptr};
+            event_token drop_tok{};
+            {
+              std::lock_guard<std::mutex> lock(gate->mu);
+              drop = std::move(provider_);
+              drop_tok = adv_status_token_;
+              adv_status_token_ = {};
+              call_ = nullptr;
+              async_state_.MarkAdvertising(my_gen, false);
+            }
+            ReleaseProvider(drop, drop_tok, false);
+            throw;
+          }
         }
       }
     }
-    if (!error && scan && !watcher_) {
+    if (!error && scan && !has_watcher && !stale()) {
       BluetoothLEAdvertisementWatcher watcher;
       watcher.ScanningMode(BluetoothLEScanningMode::Active);
       // Not filtered by Windows: a phone's scan response, which says it holds (J8), carries the
@@ -385,17 +490,46 @@ fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
           OnScanStopped(my_gen, e.Error() != BluetoothError::Success, static_cast<int32_t>(e.Error()), gate);
         }
       });
-      watcher.Start();
-      std::lock_guard<std::mutex> lock(gate->mu);
-      watcher_ = watcher;
-      watcher_received_token_ = rec_tok;
-      watcher_stopped_token_ = stop_tok;
-      async_state_.MarkScanning(my_gen, true);
+      bool store = false;
+      {
+        std::lock_guard<std::mutex> lock(gate->mu);
+        if (!stale() && !watcher_) {
+          watcher_ = watcher;
+          watcher_received_token_ = rec_tok;
+          watcher_stopped_token_ = stop_tok;
+          async_state_.MarkScanning(my_gen, true);
+          store = true;
+        }
+      }
+      if (store) {
+        try {
+          watcher.Start();
+        } catch (...) {
+          BluetoothLEAdvertisementWatcher drop{nullptr};
+          event_token drop_rec{}, drop_stop{};
+          {
+            std::lock_guard<std::mutex> lock(gate->mu);
+            drop = std::move(watcher_);
+            drop_rec = watcher_received_token_;
+            drop_stop = watcher_stopped_token_;
+            watcher_received_token_ = {};
+            watcher_stopped_token_ = {};
+            async_state_.MarkScanning(my_gen, false);
+          }
+          RevokeWatcher(drop, drop_rec, drop_stop, false);
+          throw;
+        }
+      } else {
+        RevokeWatcher(watcher, rec_tok, stop_tok, false);
+        error = "stopped";
+      }
     }
   } catch (hresult_error const& e) {
     char t[16];
     std::snprintf(t, sizeof(t), "%08x", static_cast<unsigned>(e.code()));
     error = std::string("error_") + t;
+  } catch (...) {
+    error = "error_unknown";
   }
   co_await ui;
   if (gate->alive.load()) done(error);
@@ -453,31 +587,23 @@ fire_and_forget Ble::OnScanStopped(uint64_t start_gen, bool aborted, int32_t cod
 
 void Ble::Stop() {
   auto gate = gate_;
+  GattServiceProvider provider{nullptr};
   bool was_advertising = false;
   BluetoothLEAdvertisementWatcher watcher{nullptr};
   event_token rec_tok{}, stop_tok{};
+  std::map<std::string, std::shared_ptr<Served>> served;
   std::vector<Answer> failed;
   {
     std::lock_guard<std::mutex> lock(gate->mu);
     was_advertising = async_state_.advertising;
     gate->gen.store(async_state_.Stop());
+    provider = provider_;
     watcher = std::move(watcher_);
     rec_tok = watcher_received_token_;
     stop_tok = watcher_stopped_token_;
     watcher_received_token_ = {};
     watcher_stopped_token_ = {};
-    for (auto& [conn, s] : served_) {
-      for (auto& r : s->waiting) {
-        if (r->answered) continue;
-        r->answered = true;
-        try {
-          r->request.RespondWithProtocolError(GattProtocolError::UnlikelyError());
-        } catch (...) {
-        }
-        r->deferral.Complete();
-      }
-      if (s->session) s->session.SessionStatusChanged(s->status);
-    }
+    served = std::move(served_);
     served_.clear();
     seen_cache_.Clear();
     for (auto& [conn, h] : held_) {
@@ -487,17 +613,42 @@ void Ble::Stop() {
     for (auto& [device, c] : clients_) c->Close();
     clients_.clear();
   }
-  if (provider_ && was_advertising) {
+  if (provider && was_advertising) {
     try {
-      provider_.StopAdvertising();
+      provider.StopAdvertising();
     } catch (...) {
     }
   }
   RevokeWatcher(watcher, rec_tok, stop_tok, true);
+  for (auto& [conn, s] : served) {
+    for (auto& r : s->waiting) {
+      if (r->answered) continue;
+      r->answered = true;
+      try {
+        r->request.RespondWithProtocolError(GattProtocolError::UnlikelyError());
+      } catch (...) {
+      }
+      try {
+        r->deferral.Complete();
+      } catch (...) {
+      }
+    }
+    try {
+      if (s->session) s->session.SessionStatusChanged(s->status);
+    } catch (...) {
+    }
+  }
   for (auto& f : failed) AnswerOnUi(std::move(f), "stopped", {}, gate);
 }
 
 fire_and_forget Ble::EmitOnUi(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate) {
+  try {
+    co_await EmitOnUiAsync(std::move(event), std::move(args), std::move(gate));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::EmitOnUiAsync(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate) {
   std::optional<apartment_context> ui;
   {
     std::lock_guard<std::mutex> lock(gate->mu);
@@ -508,24 +659,34 @@ fire_and_forget Ble::EmitOnUi(std::string event, flutter::EncodableMap args, std
   if (gate->alive.load()) emit_(event, std::move(args));
 }
 
-fire_and_forget Ble::OnSeen(uint64_t address, int16_t rssi, int type, bool holds, std::shared_ptr<Gate> gate) {
-  bool said = false;
-  {
-    std::lock_guard<std::mutex> lock(gate->mu);
-    if (!gate->alive.load()) co_return;
-    bool news = false;
-    if (!seen_cache_.Record(address, NowMs(), type, holds, kSeenEveryMs, news, said)) co_return;
+void Ble::OnSeen(uint64_t address, int16_t rssi, int type, bool holds, std::shared_ptr<Gate> gate) {
+  try {
+    bool said = false;
+    {
+      std::lock_guard<std::mutex> lock(gate->mu);
+      if (!gate->alive.load()) return;
+      bool news = false;
+      if (!seen_cache_.Record(address, NowMs(), type, holds, kSeenEveryMs, news, said)) return;
+    }
+    EmitOnUi("seen",
+             {{V("device"), V(Address(address))},
+              {V("rssi"), flutter::EncodableValue(static_cast<int32_t>(rssi))},
+              {V("holds"), flutter::EncodableValue(said)}},
+             gate);
+  } catch (...) {
   }
-  EmitOnUi("seen",
-           {{V("device"), V(Address(address))},
-            {V("rssi"), flutter::EncodableValue(static_cast<int32_t>(rssi))},
-            {V("holds"), flutter::EncodableValue(said)}},
-           gate);
-  co_return;
 }
 
 fire_and_forget Ble::AnswerOnUi(Answer done, std::optional<std::string> error, std::vector<uint8_t> answer,
                                 std::shared_ptr<Gate> gate) {
+  try {
+    co_await AnswerOnUiAsync(std::move(done), std::move(error), std::move(answer), std::move(gate));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::AnswerOnUiAsync(Answer done, std::optional<std::string> error, std::vector<uint8_t> answer,
+                                                       std::shared_ptr<Gate> gate) {
   if (!done) co_return;
   std::optional<apartment_context> ui;
   {
@@ -553,7 +714,7 @@ void Ble::DropHeldLocked(const std::string& conn, std::vector<Answer>& failed, b
 void Ble::OnSubscribers(std::shared_ptr<Gate> gate) {
   std::vector<std::pair<std::string, bool>> changes;
   std::vector<Answer> failed;
-  {
+  try {
     std::lock_guard<std::mutex> lock(gate->mu);
     if (!gate->alive.load() || !call_) return;
     std::set<std::string> now;
@@ -578,6 +739,7 @@ void Ble::OnSubscribers(std::shared_ptr<Gate> gate) {
       DropHeldLocked(conn, failed, dropped);
       if (dropped) changes.emplace_back(conn, false);
     }
+  } catch (...) {
   }
   for (auto& [conn, on] : changes) {
     std::fprintf(stderr, "ble: %s %s\n", on ? "held" : "released", conn.c_str());
@@ -589,6 +751,14 @@ void Ble::OnSubscribers(std::shared_ptr<Gate> gate) {
 // Calls the phone over its link: [message] is what it reads next on the call characteristic,
 // its answer what it writes there; the notification tells it to.
 fire_and_forget Ble::Call(std::shared_ptr<Held> h, std::vector<uint8_t> message, Answer done, std::shared_ptr<Gate> gate) {
+  try {
+    co_await CallAsync(std::move(h), std::move(message), std::move(done), std::move(gate));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::CallAsync(std::shared_ptr<Held> h, std::vector<uint8_t> message, Answer done,
+                                                 std::shared_ptr<Gate> gate) {
   uint64_t number;
   GattSubscribedClient client{nullptr};
   GattLocalCharacteristic call_char{nullptr};
@@ -637,12 +807,16 @@ fire_and_forget Ble::Call(std::shared_ptr<Held> h, std::vector<uint8_t> message,
 
 // The phone writes its answer to this computer's call, in pieces for a long write.
 fire_and_forget Ble::OnCallWrite(GattWriteRequestedEventArgs args, std::shared_ptr<Gate> gate) {
-  auto deferral = args.GetDeferral();
-  auto request = co_await args.GetRequestAsync();
-  if (!request) {
-    deferral.Complete();
-    co_return;
+  try {
+    co_await OnCallWriteAsync(std::move(args), std::move(gate));
+  } catch (...) {
   }
+}
+
+Windows::Foundation::IAsyncAction Ble::OnCallWriteAsync(GattWriteRequestedEventArgs args, std::shared_ptr<Gate> gate) {
+  ScopedDeferral deferral(args.GetDeferral());
+  auto request = co_await args.GetRequestAsync();
+  if (!request) co_return;
   auto conn = to_string(args.Session().DeviceId().Id());
   auto value = ToBytes(request.Value());
   bool ok = false;
@@ -660,10 +834,7 @@ fire_and_forget Ble::OnCallWrite(GattWriteRequestedEventArgs args, std::shared_p
       }
     }
   }
-  if (!alive) {
-    deferral.Complete();
-    co_return;
-  }
+  if (!alive) co_return;
   try {
     if (!ok) {
       request.RespondWithProtocolError(GattProtocolError::InvalidOffset());
@@ -672,18 +843,21 @@ fire_and_forget Ble::OnCallWrite(GattWriteRequestedEventArgs args, std::shared_p
     }
   } catch (...) {
   }
-  deferral.Complete();
 }
 
 // The phone reads the call characteristic: this computer's message; once it wrote its answer,
 // the read that marks the end of it, which completes the call.
 fire_and_forget Ble::OnCallRead(GattReadRequestedEventArgs args, std::shared_ptr<Gate> gate) {
-  auto deferral = args.GetDeferral();
-  auto request = co_await args.GetRequestAsync();
-  if (!request) {
-    deferral.Complete();
-    co_return;
+  try {
+    co_await OnCallReadAsync(std::move(args), std::move(gate));
+  } catch (...) {
   }
+}
+
+Windows::Foundation::IAsyncAction Ble::OnCallReadAsync(GattReadRequestedEventArgs args, std::shared_ptr<Gate> gate) {
+  ScopedDeferral deferral(args.GetDeferral());
+  auto request = co_await args.GetRequestAsync();
+  if (!request) co_return;
   auto conn = to_string(args.Session().DeviceId().Id());
   std::vector<uint8_t> value;
   Answer finished;
@@ -709,10 +883,7 @@ fire_and_forget Ble::OnCallRead(GattReadRequestedEventArgs args, std::shared_ptr
       }
     }
   }
-  if (!alive) {
-    deferral.Complete();
-    co_return;
-  }
+  if (!alive) co_return;
   try {
     if (!known) {
       request.RespondWithProtocolError(GattProtocolError::UnlikelyError());
@@ -721,7 +892,7 @@ fire_and_forget Ble::OnCallRead(GattReadRequestedEventArgs args, std::shared_ptr
     }
   } catch (...) {
   }
-  deferral.Complete();
+  deferral.CompleteNow();
   AnswerOnUi(std::move(finished), std::nullopt, std::move(answer), gate);
 }
 
@@ -735,25 +906,31 @@ Ble::Served* Ble::ServedLocked(GattSession const& session) {
   s->session = session;
   auto gate = gate_;
   s->status = session.SessionStatusChanged([this, gate, conn](GattSession const&, GattSessionStatusChangedEventArgs const& e) {
-    if (e.Status() != GattSessionStatus::Closed) return;
-    std::vector<Answer> failed;
-    bool dropped = false;
-    {
-      std::lock_guard<std::mutex> lock(gate->mu);
-      if (!gate->alive.load()) return;
-      auto it = served_.find(conn);
-      if (it == served_.end()) return;
-      for (auto& r : it->second->waiting) {
-        if (r->answered) continue;
-        r->answered = true;
-        r->deferral.Complete();
+    try {
+      if (e.Status() != GattSessionStatus::Closed) return;
+      std::vector<Answer> failed;
+      bool dropped = false;
+      {
+        std::lock_guard<std::mutex> lock(gate->mu);
+        if (!gate->alive.load()) return;
+        auto it = served_.find(conn);
+        if (it == served_.end()) return;
+        for (auto& r : it->second->waiting) {
+          if (r->answered) continue;
+          r->answered = true;
+          try {
+            r->deferral.Complete();
+          } catch (...) {
+          }
+        }
+        served_.erase(it);
+        DropHeldLocked(conn, failed, dropped);
       }
-      served_.erase(it);
-      DropHeldLocked(conn, failed, dropped);
+      if (dropped) EmitOnUi("held", {{V("conn"), V(conn)}, {V("held"), flutter::EncodableValue(false)}}, gate);
+      for (auto& f : failed) AnswerOnUi(std::move(f), "closed", {}, gate);
+      EmitOnUi("closed", {{V("conn"), V(conn)}}, gate);
+    } catch (...) {
     }
-    if (dropped) EmitOnUi("held", {{V("conn"), V(conn)}, {V("held"), flutter::EncodableValue(false)}}, gate);
-    for (auto& f : failed) AnswerOnUi(std::move(f), "closed", {}, gate);
-    EmitOnUi("closed", {{V("conn"), V(conn)}}, gate);
   });
   served_[conn] = s;
   return s.get();
@@ -762,12 +939,16 @@ Ble::Served* Ble::ServedLocked(GattSession const& session) {
 // A write from a device connected to this one: kept, in pieces for a long write, until it reads
 // the answer, which marks the end of the message.
 fire_and_forget Ble::OnWrite(GattWriteRequestedEventArgs args, std::shared_ptr<Gate> gate) {
-  auto deferral = args.GetDeferral();
-  auto request = co_await args.GetRequestAsync();
-  if (!request) {
-    deferral.Complete();
-    co_return;
+  try {
+    co_await OnWriteAsync(std::move(args), std::move(gate));
+  } catch (...) {
   }
+}
+
+Windows::Foundation::IAsyncAction Ble::OnWriteAsync(GattWriteRequestedEventArgs args, std::shared_ptr<Gate> gate) {
+  ScopedDeferral deferral(args.GetDeferral());
+  auto request = co_await args.GetRequestAsync();
+  if (!request) co_return;
   auto value = ToBytes(request.Value());
   bool ok = false;
   bool alive = false;
@@ -791,10 +972,7 @@ fire_and_forget Ble::OnWrite(GattWriteRequestedEventArgs args, std::shared_ptr<G
       }
     }
   }
-  if (!alive) {
-    deferral.Complete();
-    co_return;
-  }
+  if (!alive) co_return;
   try {
     if (!ok) {
       request.RespondWithProtocolError(GattProtocolError::InvalidOffset());
@@ -803,24 +981,27 @@ fire_and_forget Ble::OnWrite(GattWriteRequestedEventArgs args, std::shared_ptr<G
     }
   } catch (...) {
   }
-  deferral.Complete();
+  deferral.CompleteNow();
   OnSubscribers(gate);
 }
 
 // A read: the core's answer when it is there; else the message written goes to the core, and the
 // read waits for its answer (Reply), up to kAnswerWithin.
 fire_and_forget Ble::OnRead(GattReadRequestedEventArgs args, std::shared_ptr<Gate> gate) {
-  auto deferral = args.GetDeferral();
-  auto request = co_await args.GetRequestAsync();
-  if (!request) {
-    deferral.Complete();
-    co_return;
+  try {
+    co_await OnReadAsync(std::move(args), std::move(gate));
+  } catch (...) {
   }
+}
+
+Windows::Foundation::IAsyncAction Ble::OnReadAsync(GattReadRequestedEventArgs args, std::shared_ptr<Gate> gate) {
+  ScopedDeferral deferral(args.GetDeferral());
+  auto request = co_await args.GetRequestAsync();
+  if (!request) co_return;
   OnSubscribers(gate);  // its subscription, made after its message (Ble.kt), seen by now
   auto conn = to_string(args.Session().DeviceId().Id());
   auto read = std::make_shared<Read>();
   read->request = request;
-  read->deferral = deferral;
   read->offset = request.Offset();
   std::optional<std::vector<uint8_t>> reply;
   std::optional<std::vector<uint8_t>> message;
@@ -835,6 +1016,7 @@ fire_and_forget Ble::OnRead(GattReadRequestedEventArgs args, std::shared_ptr<Gat
         if (s->reply) {
           reply = s->reply;
         } else {
+          read->deferral = deferral.Release();
           s->waiting.push_back(read);
           if (s->written) {
             message = s->writing;
@@ -844,16 +1026,12 @@ fire_and_forget Ble::OnRead(GattReadRequestedEventArgs args, std::shared_ptr<Gat
       }
     }
   }
-  if (!alive) {
-    deferral.Complete();
-    co_return;
-  }
+  if (!alive) co_return;
   if (!accepted) {
     try {
       request.RespondWithProtocolError(GattProtocolError::UnlikelyError());
     } catch (...) {
     }
-    deferral.Complete();
     co_return;
   }
   if (reply) {
@@ -861,7 +1039,6 @@ fire_and_forget Ble::OnRead(GattReadRequestedEventArgs args, std::shared_ptr<Gat
       request.RespondWithValue(ToBuffer(*reply, read->offset));
     } catch (...) {
     }
-    deferral.Complete();
     co_return;
   }
   if (message) EmitOnUi("message", {{V("conn"), V(conn)}, {V("data"), flutter::EncodableValue(*message)}}, gate);
@@ -873,7 +1050,10 @@ fire_and_forget Ble::OnRead(GattReadRequestedEventArgs args, std::shared_ptr<Gat
     request.RespondWithProtocolError(GattProtocolError::UnlikelyError());
   } catch (...) {
   }
-  deferral.Complete();
+  try {
+    read->deferral.Complete();
+  } catch (...) {
+  }
 }
 
 void Ble::Reply(const std::string& conn, std::vector<uint8_t> data) {
@@ -889,58 +1069,70 @@ void Ble::Reply(const std::string& conn, std::vector<uint8_t> data) {
       r->request.RespondWithValue(ToBuffer(data, r->offset));
     } catch (...) {
     }
-    r->deferral.Complete();
+    try {
+      r->deferral.Complete();
+    } catch (...) {
+    }
   }
   s.waiting.clear();
 }
 
 fire_and_forget Ble::Exchange(std::string device, std::vector<uint8_t> message, Answer done) {
+  try {
+    co_await ExchangeAsync(std::move(device), std::move(message), std::move(done));
+  } catch (...) {
+  }
+}
+
+Windows::Foundation::IAsyncAction Ble::ExchangeAsync(std::string device, std::vector<uint8_t> message, Answer done) {
   apartment_context ui;
   auto gate = gate_;
   // A phone's held link (J8): called, never connected to.
   std::shared_ptr<Held> held;
+  uint64_t address = 0;
+  std::shared_ptr<Client> c;
+  std::optional<std::string> early_error;
   {
     std::lock_guard<std::mutex> lock(gate->mu);
+    if (!gate->alive.load()) co_return;
     if (!gate->ui) gate->ui = ui;
     auto it = held_.find(device);
     if (it != held_.end()) held = it->second;
+    if (!held && ParseBleHexAddress(device, address)) {
+      auto cit = clients_.find(device);
+      if (cit == clients_.end() || !cit->second || cit->second->closed) {
+        if (!EvictIdleClientIfFull(clients_, kMaxClients)) {
+          early_error = "too_many_clients";
+        } else {
+          clients_[device] = std::make_shared<Client>();
+          cit = clients_.find(device);
+        }
+      }
+      if (!early_error) {
+        c = cit->second;
+        if (c->busy) {
+          early_error = "busy";
+        } else {
+          c->busy = true;
+        }
+      }
+    }
+  }
+  if (early_error) {
+    done(*early_error, {});
+    co_return;
   }
   if (held) {
     Call(held, std::move(message), std::move(done), gate);
     co_return;
   }
-  std::shared_ptr<Client> c;
-  uint64_t address = 0;
-  if (!ParseBleHexAddress(device, address)) {
+  if (!c) {
     done(device.find('#') != std::string::npos ? "disconnected" : "invalid_device", {});
     co_return;
-  }
-  {
-    std::lock_guard<std::mutex> lock(gate->mu);
-    auto cit = clients_.find(device);
-    if (cit == clients_.end() || !cit->second || cit->second->closed) {
-      if (!EvictIdleClientIfFull(clients_, kMaxClients)) {
-        done("too_many_clients", {});
-        co_return;
-      }
-      clients_[device] = std::make_shared<Client>();
-      cit = clients_.find(device);
-    }
-    c = cit->second;
-    if (c->busy) {
-      done("busy", {});
-      co_return;
-    }
-    c->busy = true;
   }
   std::optional<std::string> error;
   std::vector<uint8_t> answer;
   co_await resume_background();
-  if (!gate->alive.load()) {
-    std::lock_guard<std::mutex> lock(gate->mu);
-    c->busy = false;
-    co_return;
-  }
   const char* step = "device";  // where an exception came from
   // Kept in c for Disconnect to close; false once it did, the object then closed here.
   auto keep = [gate, &c](auto&& set) {

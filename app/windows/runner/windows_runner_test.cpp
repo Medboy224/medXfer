@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -173,6 +175,61 @@ void TestBleAsyncResetAndBounds() {
   Check(!EvictIdleClientIfFull(clients, kMaxClients), "TestEvictAllBusyClients", "must reject when all busy");
 }
 
+std::string TrimLine(const std::string& s) {
+  const auto a = s.find_first_not_of(" \t\r\n");
+  if (a == std::string::npos) return "";
+  return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+}
+
+void TestBleFireAndForgetSafety() {
+  struct ThrowDef {
+    std::shared_ptr<int> n = std::make_shared<int>(0);
+    void Complete() {
+      ++(*n);
+      throw std::runtime_error("winrt");
+    }
+  };
+  ThrowDef td;
+  bool threw = false;
+  try {
+    ScopedDeferral<ThrowDef> g(td);
+    g.CompleteNow();
+    g.CompleteNow();
+  } catch (...) {
+    threw = true;
+  }
+  Check(!threw && *td.n == 1, "TestScopedDeferralCompleteNowSafe", "CompleteNow swallows & runs once");
+
+  std::ifstream in(std::filesystem::path(__FILE__).parent_path() / "ble.cpp");
+  std::vector<std::string> lines;
+  for (std::string raw; std::getline(in, raw);) lines.push_back(raw);
+  Check(!lines.empty(), "TestBleCppReadable", "must open ble.cpp next to test");
+
+  int faf = 0, bad_faf = 0, raw_def = 0, scoped_def = 0;
+  bool has_void_seen = false, has_faf_seen = false, has_tok = false, has_rel = false;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string t = TrimLine(lines[i]);
+    if (t.rfind("fire_and_forget Ble::", 0) == 0) {
+      ++faf;
+      size_t j = i;
+      while (j < lines.size() && TrimLine(lines[j]).find('{') == std::string::npos) ++j;
+      size_t k = j + 1;
+      while (k < lines.size() && TrimLine(lines[k]).empty()) ++k;
+      if (k >= lines.size() || TrimLine(lines[k]) != "try {") ++bad_faf;
+    }
+    if (t.find("args.GetDeferral()") != std::string::npos)
+      ++(t.find("ScopedDeferral") != std::string::npos ? scoped_def : raw_def);
+    has_void_seen = has_void_seen || t.find("void Ble::OnSeen(") != std::string::npos;
+    has_faf_seen = has_faf_seen || t.find("fire_and_forget Ble::OnSeen(") != std::string::npos;
+    has_tok = has_tok || t.find("adv_status_token_") != std::string::npos;
+    has_rel = has_rel || t.find("ReleaseProvider(") != std::string::npos;
+  }
+  Check(faf >= 12 && bad_faf == 0, "TestBleAllFireAndForgetGuarded", "fire_and_forget must try {");
+  Check(scoped_def == 4 && raw_def == 0, "TestBleScopedDeferrals", "4 GATT handlers use ScopedDeferral");
+  Check(has_void_seen && !has_faf_seen, "TestBleOnSeenSynchronous", "OnSeen must be synchronous void");
+  Check(has_tok && has_rel, "TestBleProviderLifecycle", "adv_status_token_ + ReleaseProvider required");
+}
+
 }  // namespace
 
 int main() {
@@ -180,6 +237,7 @@ int main() {
   TestScopedDeferralAndExceptionSafety();
   TestWifiJoinCancellationAndState();
   TestBleAsyncResetAndBounds();
+  TestBleFireAndForgetSafety();
   if (failures == 0) {
     std::printf("ALL PASSED (windows_runner_test)\n");
     return 0;

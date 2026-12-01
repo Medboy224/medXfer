@@ -20,6 +20,7 @@
 #include <winrt/Windows.Foundation.h>
 
 #include "ble_state.h"
+#include "com_guard.h"
 
 // The path by BLE (bible §6.6, WP-D.3 of the J6d plan), Windows' side: the same channel as
 // Android's Ble.kt (lib/platform/ble.dart). This computer advertises medXfer's service, its UUID
@@ -75,23 +76,41 @@ class Ble {
     std::optional<winrt::apartment_context> ui;
   };
 
+  winrt::Windows::Foundation::IAsyncAction StartAsync(bool advertise, bool scan, Done done);
   winrt::fire_and_forget OnWrite(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattWriteRequestedEventArgs args,
                                  std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction OnWriteAsync(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattWriteRequestedEventArgs args,
+                                                        std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnRead(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattReadRequestedEventArgs args,
                                 std::shared_ptr<Gate> gate);
-  winrt::fire_and_forget OnSeen(uint64_t address, int16_t rssi, int type, bool holds, std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction OnReadAsync(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattReadRequestedEventArgs args,
+                                                       std::shared_ptr<Gate> gate);
+  void OnSeen(uint64_t address, int16_t rssi, int type, bool holds, std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnCallWrite(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattWriteRequestedEventArgs args,
                                      std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction OnCallWriteAsync(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattWriteRequestedEventArgs args,
+                                                            std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnCallRead(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattReadRequestedEventArgs args,
                                     std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction OnCallReadAsync(winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattReadRequestedEventArgs args,
+                                                           std::shared_ptr<Gate> gate);
   void OnSubscribers(std::shared_ptr<Gate> gate);
   winrt::fire_and_forget Call(std::shared_ptr<Held> h, std::vector<uint8_t> message, Answer done, std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction CallAsync(std::shared_ptr<Held> h, std::vector<uint8_t> message, Answer done,
+                                                     std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction ExchangeAsync(std::string device, std::vector<uint8_t> message, Answer done);
   winrt::fire_and_forget AnswerOnUi(Answer done, std::optional<std::string> error, std::vector<uint8_t> answer,
                                     std::shared_ptr<Gate> gate);
   void DropHeldLocked(const std::string& conn, std::vector<Answer>& failed, bool& dropped);
   winrt::fire_and_forget EmitOnUi(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction EmitOnUiAsync(std::string event, flutter::EncodableMap args, std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction AnswerOnUiAsync(Answer done, std::optional<std::string> error, std::vector<uint8_t> answer,
+                                                           std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction EnabledAsync(std::function<void(bool on)> done);
+  winrt::Windows::Foundation::IAsyncAction TurnOnAsync(std::function<void(bool on)> done);
   void WatchRadio(winrt::Windows::Devices::Radios::Radio const& radio, std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnRadioStateChanged(bool on, std::shared_ptr<Gate> gate);
+  winrt::Windows::Foundation::IAsyncAction OnRadioStateChangedAsync(bool on, std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnAdvertiseStopped(uint64_t start_gen, bool aborted, int32_t code, std::shared_ptr<Gate> gate);
   winrt::fire_and_forget OnScanStopped(uint64_t start_gen, bool aborted, int32_t code, std::shared_ptr<Gate> gate);
   Served* ServedLocked(const winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattSession& session);
@@ -104,15 +123,15 @@ class Ble {
   winrt::event_token radio_token_{};
   std::optional<bool> last_radio_on_;
 
-  // The service, kept from one Start to the next: only its advertisement stops (Stop).
+  // Protected by gate_->mu: the service/watcher events come on Windows' threads.
   winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattServiceProvider provider_{nullptr};
+  winrt::event_token adv_status_token_{};
   winrt::Windows::Devices::Bluetooth::GenericAttributeProfile::GattLocalCharacteristic call_{nullptr};
   winrt::Windows::Devices::Bluetooth::Advertisement::BluetoothLEAdvertisementWatcher watcher_{nullptr};
   winrt::event_token watcher_received_token_{};
   winrt::event_token watcher_stopped_token_{};
   BleAsyncState async_state_;
 
-  // Protected by gate_->mu: the server's events come on Windows' threads.
   std::map<std::string, std::shared_ptr<Served>> served_;
   BleSeenCache seen_cache_;
   std::map<std::string, std::shared_ptr<Client>> clients_;
