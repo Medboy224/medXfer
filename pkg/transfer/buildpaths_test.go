@@ -77,7 +77,7 @@ func TestBuildOfferRefusesAnEmptyPath(t *testing.T) {
 // refuse fails at once, named, rather than file by file over there (#300).
 func TestBuildOfferRefusesAPathTheReceiverRefuses(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "top")
-	writeTree(t, root, "photo‮gpj.exe") // shown as "photoexe.jpg" (#313)
+	writeTree(t, root, "photo\u202egpj.exe") // shown as "photoexe.jpg" (#313)
 	_, _, err := BuildOffer([]string{root}, protocol.DefaultChunkSize)
 	if !errors.Is(err, engine.ErrBadPath) {
 		t.Fatalf("BuildOffer = %v; want %v", err, engine.ErrBadPath)
