@@ -188,6 +188,7 @@ func start(opts Options, now func() time.Time, failWait time.Duration) (*Session
 		ReadHeaderTimeout: 10 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		IdleTimeout:       2 * time.Minute,
+		ConnState:         newConnGuard().track, // past the handshake too (#398)
 		ErrorLog:          log.New(logWriter(opts.Logf), "", 0),
 		// HTTP/1.1 only: large uploads through Go's HTTP/2 server go chunk by chunk of its flow
 		// control, slower than one connection per request (real test of 10 November 2026).
