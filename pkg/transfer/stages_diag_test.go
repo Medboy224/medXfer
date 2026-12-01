@@ -60,11 +60,11 @@ func TestLimitingStageIsFound(t *testing.T) {
 	// scenarios costs a few hundred ms of its own, which 25 ms did not always beat (#99).
 	for _, c := range []struct {
 		name, want string
-		noSync     bool // the disk is not a factor of this scenario (#87)
+		noSync     bool // fsync is not the stage under test (#87, #425)
 		oneFile    bool
 		slow       func(t *testing.T)
 	}{
-		{"slow disk", StageDiskWrite, false, false, func(t *testing.T) {
+		{"slow disk", StageDiskWrite, true, false, func(t *testing.T) {
 			t.Cleanup(engine.SetStorageWrapper(func(f engine.StorageFile, path string) engine.StorageFile {
 				if strings.HasSuffix(path, ".part.state") {
 					return f
