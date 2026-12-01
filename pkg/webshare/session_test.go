@@ -77,6 +77,12 @@ type guest struct {
 
 func startGuest(t *testing.T, opts Options) (*Session, *guest, *recorder) {
 	t.Helper()
+	return startGuestAt(t, opts, time.Now)
+}
+
+// startGuestAt is startGuest on the clock now.
+func startGuestAt(t *testing.T, opts Options, now func() time.Time) (*Session, *guest, *recorder) {
+	t.Helper()
 	rec := &recorder{}
 	opts.Addr = "127.0.0.1"
 	if opts.Port == 0 {
@@ -84,7 +90,7 @@ func startGuest(t *testing.T, opts Options) (*Session, *guest, *recorder) {
 	}
 	opts.Events = rec.event
 	opts.Logf = rec.logf
-	s, err := start(opts, time.Now, 0)
+	s, err := start(opts, now, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

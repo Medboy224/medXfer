@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -239,21 +240,44 @@ func TestUploadCancelled(t *testing.T) {
 	}
 }
 
+// testClock is a time that moves when the test says so.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
 // WEB-10: an upload waiting for the host, or coming, keeps the session; its end lets it expire.
+// The session runs on the test's clock: on a loaded machine, its 150 ms ran out before the
+// upload was announced, and the guest found no session (#410).
 func TestUploadKeepsSession(t *testing.T) {
 	dir := t.TempDir()
-	s, g, _ := startGuest(t, Options{ReceiveDir: dir, TTL: 150 * time.Millisecond})
+	clock := &testClock{t: time.Now()}
+	s, g, _ := startGuestAt(t, Options{ReceiveDir: dir, TTL: 150 * time.Millisecond}, clock.now)
 	s.mu.Lock()
 	s.recheck = 50 * time.Millisecond
 	s.mu.Unlock()
-	_, m := g.announce(UploadFile{"a.txt", 1})
-	time.Sleep(400 * time.Millisecond)
+	_, m := g.announce(UploadFile{"a.txt", 1}) // however long it takes: the session's clock stands still
+	clock.advance(time.Second)                 // past its expiry, while the host decides
+	time.Sleep(400 * time.Millisecond)         // checked several times meanwhile
 	if s.Closed() != "" {
 		t.Fatal("expired while the host decides")
 	}
 	if err := s.Answer(m["ticket"].(string), false); err != nil {
 		t.Fatal(err)
 	}
+	clock.advance(time.Second) // past the TTL the end of the upload gave back
 	waitDone(t, s)
 	if s.Closed() != ClosedExpired {
 		t.Fatalf("closed %q", s.Closed())
