@@ -1692,24 +1692,7 @@ func handleShare(args []string) {
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	in := bufio.NewReader(os.Stdin)
-	for {
-		select {
-		case <-sigChan:
-			sess.Close()
-			<-sess.Done()
-			return
-		case <-sess.Done():
-			return
-		case req := <-answers:
-			fmt.Printf("[?] The guest sends %v (%v bytes). Accept? [y/N] ", req["files"], req["total"])
-			line, _ := in.ReadString('\n')
-			accept := strings.EqualFold(strings.TrimSpace(line), "y")
-			if err := sess.Answer(fmt.Sprint(req["ticket"]), accept); err != nil {
-				fmt.Printf("[-] %v\n", err)
-			}
-		}
-	}
+	shareLoop(sess, answers, os.Stdin, sigChan)
 }
 
 func printUsage() {
