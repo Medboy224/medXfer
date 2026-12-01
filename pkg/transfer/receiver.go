@@ -869,6 +869,14 @@ func (ru *run) writeFailed(t task, err error) {
 // progress keeps what it received until then (open sets it right). The other items keep
 // their files: a write of theirs that fails sets them aside too.
 func (ru *run) diskFull(i int, gen uint32, err error) {
+	if ru.setAside(i, gen) {
+		ru.reportDiskFull(err)
+	}
+}
+
+// setAside is diskFull without the event: it reports whether the transfer ran until then, so
+// that the full disk is said once.
+func (ru *run) setAside(i int, gen uint32) (first bool) {
 	st := ru.items[i]
 	r := ru.r
 	st.mu.Lock()
@@ -876,7 +884,6 @@ func (ru *run) diskFull(i int, gen uint32, err error) {
 	// A write of an earlier generation, which failed late, says nothing new: the user may
 	// have resumed since.
 	aside := st.state < ItemDone && !st.closed && gen == st.gen.Load()
-	first := false
 	if aside {
 		st.gen.Add(1)
 		st.next, st.retries, st.digest = 0, nil, false
@@ -896,12 +903,15 @@ func (ru *run) diskFull(i int, gen uint32, err error) {
 		}
 	}
 	st.mu.Unlock()
-	if first {
-		if ev, ok := r.Events.(DiskFullEvents); ok {
-			ru.evMu.Lock()
-			ev.OnDiskFull(err)
-			ru.evMu.Unlock()
-		}
+	return first
+}
+
+// reportDiskFull tells the receiver's events that the disk is full (STO-07).
+func (ru *run) reportDiskFull(err error) {
+	if ev, ok := ru.r.Events.(DiskFullEvents); ok {
+		ru.evMu.Lock()
+		ev.OnDiskFull(err)
+		ru.evMu.Unlock()
 	}
 }
 
@@ -1104,28 +1114,36 @@ func (ru *run) flushBatch(force bool) {
 	start := time.Now()
 	errs := batchFlush(b)
 	ru.stage(StageFsync, ru.workers, start, 0) // the files of the batch made durable at once
+	var full error
+	first := false
 	for k, err := range errs {
 		i := items[k] // sealed and closed by the flush: no item lock to take (markEnded)
 		switch {
 		case err == nil:
 			ru.markEnded(i, ItemDone, nil)
 		case engine.IsDiskFull(err):
-			ru.unseal(i, err)
+			first = ru.unseal(i) || first
+			full = err
 		default:
 			ru.markEnded(i, ItemFailed, fmt.Errorf("%q: %w", ru.items[i].it.Path, err))
 		}
 	}
+	// Said once the whole batch is aside: a resume then is for all its files, never undone by
+	// the next one (#417).
+	if first {
+		ru.reportDiskFull(full)
+	}
 }
 
 // unseal sets aside item i, whose batch met a full disk: its file, neither durable nor named,
-// is received again once the user resumes (STO-07, M-11).
-func (ru *run) unseal(i int, err error) {
+// is received again once the user resumes (STO-07, M-11). It reports setAside's first.
+func (ru *run) unseal(i int) bool {
 	st := ru.items[i]
 	st.mu.Lock()
 	st.closed, st.f = false, nil // the flush closed its file
 	gen := st.gen.Load()
 	st.mu.Unlock()
-	ru.diskFull(i, gen, err)
+	return ru.setAside(i, gen)
 }
 
 // onlyBatchedLeft reports whether every item not ended is in the batch. Called with batchMu
