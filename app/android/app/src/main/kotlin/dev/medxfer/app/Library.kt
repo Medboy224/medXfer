@@ -24,6 +24,7 @@ import android.util.Size
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 // What the phone holds, for the explorer by categories (WP-B.9 of the J6b plan): the apps
 // launched from the home screen, the media of MediaStore, the files of the storage. Everything
@@ -34,13 +35,19 @@ class Library(private val activity: Activity) {
     private val worker = Executors.newFixedThreadPool(6)
 
     private fun <T> later(work: () -> T, done: (T?, String?) -> Unit) {
-        worker.execute {
-            val (value, error) = try {
-                work() to null
-            } catch (e: Exception) {
-                null to (e.message ?: e.javaClass.simpleName)
+        try {
+            worker.execute {
+                val (value, error) = try {
+                    work() to null
+                } catch (_: OutOfMemoryError) {
+                    null to "out_of_memory"
+                } catch (e: Exception) {
+                    null to (e.message ?: e.javaClass.simpleName)
+                }
+                activity.runOnUiThread { done(value, error) }
             }
-            activity.runOnUiThread { done(value, error) }
+        } catch (_: RejectedExecutionException) {
+            activity.runOnUiThread { done(null, "closed") }
         }
     }
 
@@ -309,31 +316,35 @@ class Library(private val activity: Activity) {
         } else {
             try {
                 if (kind == "video") videoFrame(uri, width) else decodeFor(uri, height, width)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
                 null
             } ?: quick ?: activity.contentResolver.loadThumbnail(uri, Size(width, width), null)
         }
-        return jpeg(fit(full, height, width))
+        val fitted = fit(full, height, width)
+        return try {
+            jpeg(fitted)
+        } finally {
+            if (fitted !== full && fitted !== quick) fitted.recycle()
+            if (full !== quick) full.recycle()
+            quick?.recycle()
+        }
     }
 
     /** Width over height, within what the mosaic shows (GridLayout's minAspect, maxAspect). */
-    private fun shown(w: Int, h: Int) = (w.toDouble() / h).coerceIn(0.5, 3.0)
+    private fun shown(w: Int, h: Int) = shownAspect(w, h)
 
     /** The height an image of w×h needs: [height], less for a wide one that [width] limits. */
-    private fun needed(w: Int, h: Int, height: Int, width: Int) = minOf(height.toDouble(), width / shown(w, h))
+    private fun needed(w: Int, h: Int, height: Int, width: Int) = neededThumbHeight(w, h, height, width)
 
     /** The height of the part of a w×h image shown, cropped to [shown]. */
-    private fun cropHeight(w: Int, h: Int): Double {
-        val a = w.toDouble() / h
-        return if (a < shown(w, h)) w / shown(w, h) else h.toDouble()
-    }
+    private fun cropHeight(w: Int, h: Int): Double = croppedThumbHeight(w, h)
 
     /** The image of [uri], decoded at the size [fit] needs (never above its own); EXIF turns. */
     private fun decodeFor(uri: Uri, height: Int, width: Int): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(activity.contentResolver, uri)) { decoder, info, _ ->
-        val w = info.size.width
-        val h = info.size.height
-        val scale = minOf(1.0, needed(w, h, height, width) / cropHeight(w, h))
-        decoder.setTargetSize(maxOf(1, Math.round(w * scale).toInt()), maxOf(1, Math.round(h * scale).toInt()))
+        val (tw, th) = computeDecodeTargetSize(info.size.width, info.size.height, height, width)
+        decoder.setTargetSize(tw, th)
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }
 
@@ -347,10 +358,11 @@ class Library(private val activity: Activity) {
 
     /** [b] cropped at its centre to the proportions shown, then to the height needed. */
     private fun fit(b: Bitmap, height: Int, width: Int): Bitmap {
+        if (b.width <= 0 || b.height <= 0) return b
         val a = b.width.toDouble() / b.height
         val s = shown(b.width, b.height)
-        val cw = if (a > s) Math.round(b.height * s).toInt() else b.width
-        val ch = if (a < s) Math.round(b.width / s).toInt() else b.height
+        val cw = (if (a > s) Math.round(b.height * s).toInt() else b.width).coerceIn(1, b.width)
+        val ch = (if (a < s) Math.round(b.width / s).toInt() else b.height).coerceIn(1, b.height)
         val out = minOf(needed(b.width, b.height, height, width), ch.toDouble())
         val k = (out / ch).toFloat()
         val m = Matrix().apply { setScale(k, k) }
@@ -377,10 +389,23 @@ class Library(private val activity: Activity) {
 
     fun prepareSharp(height: Int, width: Int, on: Boolean) {
         val run = prepareRun.incrementAndGet()
-        if (on) preparer.execute { prepare(height, width, run) }
+        if (on && !preparer.isShutdown) {
+            try {
+                preparer.execute { prepare(height, width, run) }
+            } catch (_: RejectedExecutionException) {
+            }
+        }
     }
 
     private fun prepare(height: Int, width: Int, run: Int) {
+        try {
+            prepareScan(height, width, run)
+        } catch (_: Exception) {
+        } catch (_: OutOfMemoryError) {
+        }
+    }
+
+    private fun prepareScan(height: Int, width: Int, run: Int) {
         if (run != prepareRun.get()) return
         // Another size: a screen of another width, or an older choice.
         sharpDir.listFiles()?.forEach { if (!it.name.endsWith("-${height}x$width.jpg")) it.delete() }
@@ -403,8 +428,9 @@ class Library(private val activity: Activity) {
                         val bytes = makeSharp(kind, id, height, width)
                         keep(file, bytes)
                         total += bytes.size
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         // Unreadable: made, or not, when seen.
+                    } catch (_: OutOfMemoryError) {
                     }
                 }
             }
@@ -438,14 +464,7 @@ class Library(private val activity: Activity) {
      */
     fun decodePhoto(path: String, width: Int, height: Int, done: (ByteArray?, String?) -> Unit) = later({
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
-            // By the long and the short sides: the same whichever way the photo is turned.
-            val long = maxOf(info.size.width, info.size.height).toDouble()
-            val short = minOf(info.size.width, info.size.height).toDouble()
-            val wantLong = maxOf(width, height).coerceAtLeast(1)
-            val wantShort = minOf(width, height).coerceAtLeast(1)
-            var sample = 1
-            while (long / (sample * 2) >= wantLong && short / (sample * 2) >= wantShort) sample *= 2
-            decoder.setTargetSampleSize(sample)
+            decoder.setTargetSampleSize(computePhotoSampleSize(info.size.width, info.size.height, width, height))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
         try {
@@ -463,12 +482,19 @@ class Library(private val activity: Activity) {
             in VIDEOS -> jpeg(ThumbnailUtils.createVideoThumbnail(f, Size(size, size), null))
             "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                 PdfRenderer(fd).use { pdf ->
+                    if (pdf.pageCount <= 0) return@later null
                     pdf.openPage(0).use { page ->
-                        val scale = size.toFloat() / maxOf(page.width, page.height)
+                        if (page.width <= 0 || page.height <= 0) return@later null
+                        val maxSide = size.coerceIn(1, MAX_DECODE_SIDE)
+                        val scale = maxSide.toFloat() / maxOf(page.width, page.height)
                         val bmp = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        jpeg(bmp)
+                        try {
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            jpeg(bmp)
+                        } finally {
+                            bmp.recycle()
+                        }
                     }
                 }
             }
@@ -560,6 +586,13 @@ class Library(private val activity: Activity) {
         if (android.os.Environment.isExternalStorageManager()) return true
         val perms = if (Build.VERSION.SDK_INT >= 33) MEDIA_PERMISSIONS else arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
         return perms.all { activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+    }
+
+    fun close() {
+        prepareRun.incrementAndGet()
+        unwatch()
+        preparer.shutdownNow()
+        worker.shutdown()
     }
 
     companion object {
