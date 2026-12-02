@@ -267,12 +267,10 @@ func TestRefusalGoesBeforeTheNextPIN(t *testing.T) {
 	responder.PIN = p
 	serve(ln, nil, responder)
 	code := <-first
-	// A guesser that sends its confirmation anyway, and times the refusal.
-	start := time.Now()
-	got := rawPIN(t, ln.Addr().String(), device(t, "attacker"), wrong(code), true)
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("the refusal came after %v: it waited for the next PIN to be shown", took.Round(time.Second))
-	}
+	// hold stays open until defer after return, so returning TypeReject proves the refusal never
+	// waited for the next PIN to be shown without a wall-clock race (#283, #431).
+	attacker := device(t, "attacker")
+	got := rawPIN(t, ln.Addr().String(), attacker, wrong(code), true)
 	if len(got) == 0 || got[len(got)-1].Type != TypeReject {
 		t.Fatalf("got %+v, want pair_pin_reply then pair_reject", got)
 	}
