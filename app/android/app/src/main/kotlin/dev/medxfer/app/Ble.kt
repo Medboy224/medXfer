@@ -67,7 +67,7 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
 
     // The server side: the GATT server and the advertisement.
     private var server: BluetoothGattServer? = null
-    private var advertising: AdvertiseCallback? = null
+    private val asyncTokens = BleAsyncTokens<AdvertiseCallback, ScanCallback>()
     private val writes = mutableMapOf<String, ByteArrayOutputStream>() // long writes being prepared
     private val replies = mutableMapOf<String, ByteArray>() // the answer each client reads next
     private val parked = mutableMapOf<String, MutableList<Pair<Int, Int>>>() // reads before the answer: (request, offset)
@@ -103,13 +103,12 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         } catch (_: Exception) {
         }
         server = null
-        advertising = null
-        scanning = null
+        asyncTokens.clearAll()
         writes.clear()
         replies.clear()
         parked.clear()
         clientsOf.clear()
-        seenAt.clear()
+        seenTracker.clear()
         for (c in clients.values.toList()) c.close("bluetooth_off")
         clients.clear()
     }
@@ -149,38 +148,72 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
     }
 
     // The scan.
-    private var scanning: ScanCallback? = null
-    private val seenAt = mutableMapOf<String, Long>()
+    private val seenTracker = BleSeenTracker(MAX_BLE_SEEN_ADDRESSES)
 
     // The client side: one GATT connection per device reached.
     private val clients = mutableMapOf<String, Client>()
 
     /** Advertises and answers ([advertise]), scans ([scan]). done gets an error, or null. */
     fun start(advertise: Boolean, scan: Boolean, done: (String?) -> Unit) {
-        val a = manager?.adapter ?: return done("unsupported")
-        if (!a.isEnabled) return done("bluetooth_off")
-        if (advertise && advertising == null) {
+        val a = try {
+            manager?.adapter
+        } catch (_: SecurityException) {
+            return done("permission_denied")
+        } ?: return done("unsupported")
+        val on = try {
+            a.isEnabled
+        } catch (_: SecurityException) {
+            return done("permission_denied")
+        }
+        if (!on) return done("bluetooth_off")
+        if (advertise && asyncTokens.advertising == null) {
+            val adv = try {
+                a.bluetoothLeAdvertiser
+            } catch (_: SecurityException) {
+                return done("permission_denied")
+            } ?: return done(if (a.isEnabled) "no_advertiser" else "bluetooth_off")
             val error = try {
-                serve(a.bluetoothLeAdvertiser ?: return done(if (a.isEnabled) "no_advertiser" else "bluetooth_off"))
+                serve(adv)
+            } catch (_: SecurityException) {
+                "permission_denied"
             } catch (_: IllegalStateException) {
                 "bluetooth_off"
+            } catch (_: IllegalArgumentException) {
+                "invalid_argument"
+            } catch (_: Exception) {
+                "ble_error"
             }
             if (error != null) return done(error)
         }
-        if (scan && scanning == null) {
-            val scanner = a.bluetoothLeScanner ?: return done(if (a.isEnabled) "no_scanner" else "bluetooth_off")
+        if (scan && asyncTokens.scanning == null) {
+            val scanner = try {
+                a.bluetoothLeScanner
+            } catch (_: SecurityException) {
+                return done("permission_denied")
+            } ?: return done(if (a.isEnabled) "no_scanner" else "bluetooth_off")
             val cb = object : ScanCallback() {
-                override fun onScanResult(callbackType: Int, r: ScanResult) = main.post { seen(r) }.let { }
-                override fun onScanFailed(errorCode: Int) = main.post { emit("scan_failed", mapOf("code" to errorCode)) }.let { }
+                override fun onScanResult(callbackType: Int, r: ScanResult) = main.post {
+                    if (asyncTokens.isActiveScan(this)) seen(r)
+                }.let { }
+
+                override fun onScanFailed(errorCode: Int) = main.post {
+                    if (asyncTokens.onScanFailed(this)) emit("scan_failed", mapOf("code" to errorCode))
+                }.let { }
             }
             // Filtered on the service: Android stops unfiltered scans when the screen goes off.
             val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE)).build()
             try {
                 scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb)
+            } catch (_: SecurityException) {
+                return done("permission_denied")
             } catch (_: IllegalStateException) {
                 return done("bluetooth_off")
+            } catch (_: IllegalArgumentException) {
+                return done("invalid_argument")
+            } catch (_: Exception) {
+                return done("ble_error")
             }
-            scanning = cb
+            asyncTokens.scanning = cb
         }
         done(null)
     }
@@ -196,7 +229,12 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         // stale, which held the link with a computer 30 s (real test of 7 November).
         if (server == null) {
             val s = manager?.openGattServer(app, serverCallback) ?: return "no_gatt_server"
-            s.addService(BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply { addCharacteristic(message) })
+            try {
+                s.addService(BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY).apply { addCharacteristic(message) })
+            } catch (e: Exception) {
+                runCatching { s.close() }
+                throw e
+            }
             server = s
         }
         // The UUID alone (BLE-02): no name; the address is the system's random one. In the scan
@@ -211,48 +249,54 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(true).setTimeout(0).build()
         val cb = object : AdvertiseCallback() {
-            override fun onStartFailure(errorCode: Int) = main.post { emit("advertise_failed", mapOf("code" to errorCode)) }.let { }
+            override fun onStartFailure(errorCode: Int) = main.post {
+                if (asyncTokens.onAdvertiseFailed(this)) emit("advertise_failed", mapOf("code" to errorCode))
+            }.let { }
         }
         advertiser.startAdvertising(settings, data, response, cb)
-        advertising = cb
+        asyncTokens.advertising = cb
         return null
     }
 
+    private fun safeSendResponse(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?) {
+        try {
+            server?.sendResponse(device, requestId, status, offset, value)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
     fun stop() {
-        advertising?.let {
+        asyncTokens.advertising?.let {
             try {
                 manager?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(it)
             } catch (_: Exception) {
             }
         }
-        advertising = null
-        scanning?.let {
+        asyncTokens.scanning?.let {
             try {
                 manager?.adapter?.bluetoothLeScanner?.stopScan(it)
             } catch (_: Exception) {
             }
         }
-        scanning = null
+        asyncTokens.clearAll()
         for ((conn, list) in parked) {
             val device = clientsOf[conn] ?: continue
-            for ((requestId, offset) in list) server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+            for ((requestId, offset) in list) safeSendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
         }
         writes.clear()
         replies.clear()
         parked.clear()
         clientsOf.clear()
-        seenAt.clear()
+        seenTracker.clear()
         for (c in clients.values.toList()) c.close("stopped")
         clients.clear()
     }
 
     // A device that advertises the service: said when new, then at most every 2 s.
     private fun seen(r: ScanResult) {
-        val address = r.device.address
-        val now = SystemClock.elapsedRealtime()
-        val last = seenAt[address]
-        if (last != null && now - last < SEEN_EVERY) return
-        seenAt[address] = now
+        val address = r.device?.address ?: return
+        if (!seenTracker.shouldEmit(address, SystemClock.elapsedRealtime(), SEEN_EVERY)) return
         emit("seen", mapOf("device" to address, "rssi" to r.rssi))
     }
 
@@ -266,7 +310,7 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
 
     private fun answerRead(device: BluetoothDevice, request: Int, offset: Int, data: ByteArray) {
         val part = if (offset < data.size) data.copyOfRange(offset, data.size) else ByteArray(0)
-        server?.sendResponse(device, request, BluetoothGatt.GATT_SUCCESS, offset, part)
+        safeSendResponse(device, request, BluetoothGatt.GATT_SUCCESS, offset, part)
     }
 
     // A whole message written by a client: a new exchange step, its answer to come from the core.
@@ -275,11 +319,19 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         emit("message", mapOf("conn" to device.address, "data" to data))
     }
 
+    private fun trackClient(device: BluetoothDevice): Boolean {
+        val conn = device.address ?: return false
+        if (clientsOf.containsKey(conn)) return true
+        if (clientsOf.size >= MAX_BLE_SERVER_CONNS) return false
+        clientsOf[conn] = device
+        return true
+    }
+
     private val serverCallback = object : BluetoothGattServerCallback() {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = main.post {
-            val conn = device.address
+            val conn = device.address ?: return@post
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                clientsOf[conn] = device
+                trackClient(device)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 clientsOf.remove(conn)
                 writes.remove(conn)
@@ -293,35 +345,42 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
         ) = main.post {
-            clientsOf[device.address] = device
-            if (characteristic.uuid != MESSAGE || offset > MAX_MESSAGE || value.size > MAX_MESSAGE) {
-                if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+            val bytes = safeReadValue(value)
+            if (!trackClient(device)) {
+                if (responseNeeded) safeSendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                return@post
+            }
+            if (characteristic.uuid != MESSAGE || offset < 0 || offset > MAX_MESSAGE || bytes.size > MAX_MESSAGE) {
+                if (responseNeeded) safeSendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
                 return@post
             }
             if (preparedWrite) {
                 // A long write, in pieces: kept until the client executes it.
                 val buffer = writes.getOrPut(device.address) { ByteArrayOutputStream() }
-                if (offset != buffer.size() || buffer.size() + value.size > MAX_MESSAGE) {
+                if (offset != buffer.size() || buffer.size() + bytes.size > MAX_MESSAGE) {
                     writes.remove(device.address)
-                    if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+                    if (responseNeeded) safeSendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
                     return@post
                 }
-                buffer.write(value)
-                if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                buffer.write(bytes)
+                if (responseNeeded) safeSendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, bytes)
                 return@post
             }
-            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null)
-            received(device, value)
+            if (responseNeeded) safeSendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, null)
+            received(device, bytes)
         }.let { }
 
         override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) = main.post {
-            val buffer = writes.remove(device.address)
-            server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+            val buffer = device.address?.let { writes.remove(it) }
+            safeSendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             if (execute && buffer != null) received(device, buffer.toByteArray())
         }.let { }
 
         override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) = main.post {
-            clientsOf[device.address] = device
+            if (!trackClient(device) || offset < 0) {
+                safeSendResponse(device, requestId, if (offset < 0) BluetoothGatt.GATT_INVALID_OFFSET else BluetoothGatt.GATT_FAILURE, offset, null)
+                return@post
+            }
             val reply = replies[device.address]
             if (reply != null) return@post answerRead(device, requestId, offset, reply)
             // The core has not answered yet (a network being created): the read waits, under the
@@ -329,7 +388,7 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             parked.getOrPut(device.address) { mutableListOf() }.add(requestId to offset)
             main.postDelayed({
                 val waiting = parked[device.address] ?: return@postDelayed
-                if (waiting.remove(requestId to offset)) server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                if (waiting.remove(requestId to offset)) safeSendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
             }, ANSWER_WITHIN)
         }.let { }
     }
@@ -338,7 +397,16 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
     fun exchange(address: String, message: ByteArray, done: (ByteArray?, String?) -> Unit) {
         val a = manager?.adapter ?: return done(null, "unsupported")
         if (!a.isEnabled) return done(null, "bluetooth_off")
-        val c = clients.getOrPut(address) { Client(address) }
+        if (!isValidBleAddress(address)) return done(null, "invalid_address")
+        var c = clients[address]
+        if (c == null) {
+            if (clients.size >= MAX_BLE_CLIENTS) {
+                val evict = clients.entries.firstOrNull { !it.value.held && !it.value.isBusy }?.key
+                    ?: return done(null, "too_many_clients")
+                clients.remove(evict)?.close("evicted")
+            }
+            c = Client(address).also { clients[address] = it }
+        }
         c.send(message, done)
     }
 
@@ -362,6 +430,7 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         private var ready = false // services discovered
         var held = false // subscribed to a computer's calls
         private var done: ((ByteArray?, String?) -> Unit)? = null
+        val isBusy: Boolean get() = done != null
         private var timeout: Runnable? = null
 
         // An operation: started on the link (false: refused at once), then ended by its callback
@@ -380,7 +449,14 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             val g = gatt ?: return
             val op = ops.removeFirstOrNull() ?: return
             running = op
-            if (!op.start(g)) {
+            val started = try {
+                op.start(g)
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Exception) {
+                false
+            }
+            if (!started) {
                 running = null
                 op.end(null, -1)
                 next()
@@ -396,6 +472,7 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
 
         fun send(m: ByteArray, cb: (ByteArray?, String?) -> Unit) {
             if (done != null) return cb(null, "busy")
+            val adapter = manager?.adapter ?: return cb(null, "unsupported")
             done = cb
             val t = Runnable { close("timeout") }
             timeout = t
@@ -409,8 +486,17 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
                 })
             })
             if (gatt == null) {
-                val device = manager!!.adapter.getRemoteDevice(address)
-                gatt = device.connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE)
+                val g = try {
+                    adapter.getRemoteDevice(address).connectGatt(app, false, this, BluetoothDevice.TRANSPORT_LE)
+                } catch (_: IllegalArgumentException) {
+                    return close("invalid_address")
+                } catch (_: SecurityException) {
+                    return close("permission_denied")
+                } catch (_: Exception) {
+                    return close("connect_failed")
+                }
+                if (g == null) return close("connect_failed")
+                gatt = g
             }
         }
 
@@ -482,8 +568,8 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             ops.clear()
             running = null
             gatt?.let {
-                it.disconnect()
-                it.close()
+                runCatching { it.disconnect() }
+                runCatching { it.close() }
             }
             gatt = null
             message = null
@@ -498,16 +584,25 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         }
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = main.post {
+            if (g !== gatt) return@post
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 // A full discovery first: asking for one service straight away failed against
                 // Windows (WP-D.0).
-                g.discoverServices()
+                val started = try {
+                    g.discoverServices()
+                } catch (_: SecurityException) {
+                    return@post close("permission_denied")
+                } catch (_: Exception) {
+                    return@post close("discover_failed")
+                }
+                if (!started) close("discover_failed")
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 close("disconnected:$status")
             }
         }.let { }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = main.post {
+            if (g !== gatt) return@post
             if (status != BluetoothGatt.GATT_SUCCESS) return@post close("gatt_$status")
             val service = g.getService(SERVICE)
             message = service?.getCharacteristic(MESSAGE)
@@ -519,29 +614,47 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
         }.let { }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = main.post {
+            if (g !== gatt) return@post
             complete(null, status)
         }.let { }
 
-        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) =
-            main.post { complete(value, status) }.let { }
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            val copy = safeReadValue(value)
+            main.post {
+                if (g !== gatt) return@post
+                complete(copy, status)
+            }
+        }
 
         @Deprecated("Android 12 and earlier")
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
-            val value = c.value ?: ByteArray(0)
-            main.post { complete(value, status) }
+            val copy = safeReadValue(c.value)
+            main.post {
+                if (g !== gatt) return@post
+                complete(copy, status)
+            }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: android.bluetooth.BluetoothGattDescriptor, status: Int) =
-            main.post { complete(null, status) }.let { }
+            main.post {
+                if (g !== gatt) return@post
+                complete(null, status)
+            }.let { }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
-            main.post { if (c.uuid == CALL) called() }.let { }
+            main.post {
+                if (g !== gatt) return@post
+                if (c.uuid == CALL) called()
+            }.let { }
 
         @Deprecated("Android 12 and earlier")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            main.post { if (c.uuid == CALL) called() }
+            main.post {
+                if (g !== gatt) return@post
+                if (c.uuid == CALL) called()
+            }
         }
     }
 
