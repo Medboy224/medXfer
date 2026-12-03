@@ -37,9 +37,12 @@ class TwoEngines extends MediaPlayer {
 
   MediaEntry? _entry;
   bool _opening = false, _rescued = false;
+  int _gen = 0;
 
   @override
   Future<void> open(MediaEntry m) async {
+    // A file opened meanwhile owns the engines: this one, left, changes nothing (#381, M-25).
+    final gen = ++_gen;
     _entry = m;
     _rescued = false;
     _opening = true;
@@ -47,7 +50,7 @@ class TwoEngines extends MediaPlayer {
       if (!wideOnlyFor(m)) {
         final p = _use(wideEngine: false);
         await p.open(m);
-        if (_disposed) return;
+        if (_disposed || gen != _gen) return;
         final noPicture = m.kind == MediaKind.video && p.error == null && p.ready && p.aspect == 0;
         if (p.error == null && !noPicture) {
           await _settle(p);
@@ -56,9 +59,9 @@ class TwoEngines extends MediaPlayer {
       }
       final w = _use(wideEngine: true);
       await w.open(m);
-      if (!_disposed && w.error == null) await _settle(w);
+      if (!_disposed && gen == _gen && w.error == null) await _settle(w);
     } finally {
-      _opening = false;
+      if (gen == _gen) _opening = false;
     }
   }
 

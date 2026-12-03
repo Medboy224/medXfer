@@ -11,8 +11,13 @@ abstract interface class FolderOpener {
   Future<void> open(String folder);
 }
 
+/// Starts a program: Process.start, or a fake in the tests.
+typedef Starter = Future<Process> Function(String executable, List<String> arguments, {ProcessStartMode mode});
+
 class SystemFolderOpener implements FolderOpener {
-  const SystemFolderOpener();
+  const SystemFolderOpener({this.start = Process.start});
+
+  final Starter start;
 
   @override
   bool get supported => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
@@ -21,7 +26,12 @@ class SystemFolderOpener implements FolderOpener {
   Future<void> open(String folder) async {
     if (folder.isEmpty) return;
     final tool = Platform.isWindows ? 'explorer.exe' : (Platform.isMacOS ? 'open' : 'xdg-open');
-    await Process.start(tool, [folder], mode: ProcessStartMode.detached);
+    try {
+      await start(tool, [folder], mode: ProcessStartMode.detached);
+    } on ProcessException {
+      // No file manager to start (xdg-open missing): nothing more to do, the files are there
+      // all the same, as on Android (#381, M-24).
+    }
   }
 }
 

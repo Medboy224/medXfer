@@ -496,7 +496,15 @@ class LinuxHotspot implements Hotspot {
   @override
   Future<bool> permission() async => true;
 
-  Future<ProcessResult> _nmcli(List<String> args) => _run('nmcli', args);
+  /// nmcli, or, without NetworkManager, a failure its callers read as one of nmcli's: never a
+  /// ProcessException, which the app's callers do not expect (#381, M-24).
+  Future<ProcessResult> _nmcli(List<String> args) async {
+    try {
+      return await _run('nmcli', args);
+    } on ProcessException catch (e) {
+      return ProcessResult(0, 127, '', 'nmcli not found (NetworkManager is needed): ${e.message}');
+    }
+  }
 
   Future<void> _teardown({String? fallbackPrevious}) async {
     await _nmcli(['connection', 'down', connection]);
@@ -515,6 +523,7 @@ class LinuxHotspot implements Hotspot {
       for (final l in '${devices.stdout}'.split('\n'))
         if (l.endsWith(':wifi')) l.substring(0, l.length - ':wifi'.length),
     ].firstOrNull;
+    if (devices.exitCode == 127) throw PlatformException(code: 'hotspot', message: '${devices.stderr}');
     if (devices.exitCode != 0 || device == null) throw PlatformException(code: 'hotspot', message: 'no Wi-Fi device');
     final active = await _nmcli(['-t', '-f', 'NAME,DEVICE', 'connection', 'show', '--active']);
     if (gen != _gen) throw PlatformException(code: 'stopped', message: 'stopped');

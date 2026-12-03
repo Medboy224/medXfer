@@ -102,8 +102,14 @@ class MediaKitAdapter extends MediaPlayer {
     _changed();
   }
 
+  int _gen = 0;
+
   @override
   Future<void> open(MediaEntry m) async {
+    // The timers of a file left while it opened are not the next file's (#381, M-25).
+    final gen = ++_gen;
+    _grace?.cancel();
+    _grace = null;
     _error = null;
     _pending = null;
     _ready = false;
@@ -112,8 +118,10 @@ class MediaKitAdapter extends MediaPlayer {
     // Read where it is: the media permission lets it read the file itself.
     await _player.open(Media(m.path), play: false);
     // Open once its length is known; a file that never answers is said unreadable.
-    await loading.future.timeout(const Duration(seconds: 12), onTimeout: () => _error ??= 'timeout');
-    if (_disposed) return;
+    await loading.future.timeout(const Duration(seconds: 12), onTimeout: () {
+      if (gen == _gen) _error ??= 'timeout';
+    });
+    if (_disposed || gen != _gen) return;
     _ready = _error == null;
     _changed();
   }

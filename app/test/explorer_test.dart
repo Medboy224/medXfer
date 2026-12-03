@@ -246,6 +246,9 @@ class _FakePlayer extends MediaPlayer {
 
   String? _late;
 
+  /// Its next open waits for this: a file slow to open.
+  Completer<void>? gate;
+
   /// Fails once open, as it starts to play.
   void breakDown(String why) {
     _late = why;
@@ -263,6 +266,10 @@ class _FakePlayer extends MediaPlayer {
   @override
   Future<void> open(MediaEntry m) async {
     opened.add(m.id);
+    final g = gate;
+    gate = null;
+    if (g != null) await g.future;
+    if (disposed) return;
     _ready = fail == null;
     _playing = false;
     _finished = false;
@@ -2141,6 +2148,28 @@ void main() {
     expect(player.error, isNull);
     expect(player.position, const Duration(seconds: 12));
     expect(player.playing, isTrue);
+    player.dispose();
+  });
+
+  test('#381 M-25: a file opened while the one before still opens plays on; the late one never takes its engine', () async {
+    MediaEntry video(int id, String name) => MediaEntry(id: id, kind: MediaKind.video, name: name, path: '/v/$name', size: 1);
+    final made = <_FakePlayer>[];
+    final slow = Completer<void>();
+    final player = TwoEngines(
+      // a.mp4: ExoPlayer slow to open, then failing; libmpv would have been asked next.
+      system: () => _FakePlayer('codec', name: 'ExoPlayer')
+        ..gate = slow
+        ..also(made.add),
+      wide: () => _FakePlayer(null, name: 'libmpv')..also(made.add),
+    );
+    final first = player.open(video(1, 'a.mp4'));
+    await Future<void>.delayed(Duration.zero);
+    await player.open(video(2, 'b.avi'));
+    expect((player.engine, player.ready), ('libmpv', true));
+    slow.complete();
+    await first;
+    expect(made.where((p) => p.name == 'libmpv').single.opened, [2], reason: 'b.avi kept its engine');
+    expect((player.engine, player.ready, player.error), ('libmpv', true, null));
     player.dispose();
   });
 
