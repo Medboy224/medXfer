@@ -25,8 +25,31 @@ const _sheet = Color(0xFF151816);
 const _muted = Color(0xFFC9CEC6);
 
 /// Opens [file] in the PDF reader.
-Future<void> openPdf(BuildContext context, FileEntry file) =>
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PdfScreen(file: file)));
+Future<void> openPdf(BuildContext context, FileEntry file) => Navigator.of(context).push(_PdfRoute<void>(PdfScreen(file: file)));
+
+/// A PageRouteBuilder rather than MaterialPageRoute (#430): Android's
+/// PredictiveBackPageTransitionsBuilder keeps userGestureInProgress true until its 450 ms commit
+/// transition ends, leaving HomeScreen under IgnorePointer and dropping the first scroll gesture.
+class _PdfRoute<T> extends PageRouteBuilder<T> {
+  _PdfRoute(Widget page)
+    : super(
+        transitionDuration: const Duration(milliseconds: 220),
+        reverseTransitionDuration: const Duration(milliseconds: 180),
+        pageBuilder: (_, _, _) => page,
+        transitionsBuilder: (context, animation, _, child) => AnimatedBuilder(
+          animation: animation,
+          child: child,
+          builder: (context, child) {
+            final leaving = animation.status == AnimationStatus.reverse || animation.status == AnimationStatus.dismissed;
+            final opacity = (leaving ? Curves.easeInCubic : Curves.easeOutCubic).transform(animation.value);
+            return IgnorePointer(
+              ignoring: leaving,
+              child: Opacity(opacity: opacity, child: child),
+            );
+          },
+        ),
+      );
+}
 
 /// Whether [name] is a PDF.
 bool isPdf(String name) => name.toLowerCase().endsWith('.pdf');
@@ -583,7 +606,7 @@ class _PdfScreenState extends State<PdfScreen> with SingleTickerProviderStateMix
   Future<void> _all(BuildContext context) async {
     final doc = _doc!;
     final picked = await Navigator.of(context).push<int>(
-      MaterialPageRoute(builder: (_) => Theme(data: Theme.of(context), child: _AllPages(file: widget.file, doc: doc, current: _page.value))),
+      _PdfRoute<int>(Theme(data: Theme.of(context), child: _AllPages(file: widget.file, doc: doc, current: _page.value))),
     );
     if (picked != null && mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
