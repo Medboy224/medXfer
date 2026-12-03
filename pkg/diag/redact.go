@@ -63,9 +63,11 @@ var (
 	// path is masked up to its quote: there, the file name may hold spaces too.
 	reWinQuoted = regexp.MustCompile(`(?i)"[a-z]:[\\/][^"\r\n]*"|'[a-z]:[\\/][^'\r\n]*'`)
 	reWinPath   = regexp.MustCompile(`(?i)\b[a-z]:(?:\\(?:[^\\/"'\r\n<>|:*?]*\\)*|/(?:[^\\/"'\r\n<>|:*?]*/)*)[^\\/\s"'<>|:*?,;]*`)
-	reUnixPath  = regexp.MustCompile(`(?:/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b)[^\s"'<>|]*`)
-	reAuth      = regexp.MustCompile(`(?i)(authorization:?\s*)(bearer\s+)?\S+`)
-	reTokenKV   = regexp.MustCompile(`(?i)\b(token|pin|code|secret|password|passphrase|key)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+`)
+	// A Unix path, the same way (#381, M-6): its folders may hold spaces, not a colon.
+	reUnixQuoted = regexp.MustCompile(`"/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b[^"\r\n]*"|'/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b[^'\r\n]*'`)
+	reUnixPath   = regexp.MustCompile(`/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b(?:/[^/"'\r\n<>|:]*)*/[^/\s"'<>|]*|/(?:home|Users|root|data|sdcard|storage|mnt|media|tmp|var|private)\b`)
+	reAuth       = regexp.MustCompile(`(?i)(authorization:?\s*)(bearer\s+)?\S+`)
+	reTokenKV    = regexp.MustCompile(`(?i)\b(token|pin|code|secret|password|passphrase|key)(["']?\s*[=:]\s*["']?)[^\s"'&,;]+`)
 	// The secret of a QR code (s= of a medxfer:// URI), its & as is, escaped in JSON or in a URL.
 	reQRSecret = regexp.MustCompile(`(?i)((?:[?&]|\\u0026|%26)s=)[A-Za-z0-9_-]{16,}`)
 	reSubproto = regexp.MustCompile(`token\.[0-9a-fA-F]+`)
@@ -94,6 +96,7 @@ func (r *Redactor) Redact(s string) string {
 	}
 
 	s = reWinQuoted.ReplaceAllStringFunc(s, func(q string) string { return q[:1] + "[PATH]" + q[:1] })
+	s = reUnixQuoted.ReplaceAllStringFunc(s, func(q string) string { return q[:1] + "[PATH]" + q[:1] })
 	s = reWinPath.ReplaceAllString(s, "[PATH]")
 	s = reUnixPath.ReplaceAllString(s, "[PATH]")
 	s = reAuth.ReplaceAllString(s, "${1}[TOKEN]")

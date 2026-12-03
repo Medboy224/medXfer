@@ -101,6 +101,15 @@ void main() {
     expect(calls.where((c) => c == 'nmcli connection delete medxfer-hotspot').length, greaterThanOrEqualTo(2));
   });
 
+  test('#381 M-24: Linux without NetworkManager: refused as the other adapters refuse, nothing thrown else', () async {
+    Future<ProcessResult> missing(String exe, List<String> args) async => throw ProcessException(exe, args, 'No such file or directory', 2);
+    final h = LinuxHotspot(run: missing);
+    await expectLater(h.start(), throwsA(isA<PlatformException>().having((e) => e.message, 'message', contains('nmcli'))));
+    expect(await h.alive(), isFalse);
+    expect(await h.openWifiPanel(), isFalse);
+    await h.stop();
+  });
+
   group('WP-C.5: Windows', () {
     TestWidgetsFlutterBinding.ensureInitialized();
     const channel = MethodChannel('dev.medxfer.app/hotspot');

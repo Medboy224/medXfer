@@ -1,6 +1,7 @@
 // The connection model on the fake core: what it asks the core, and what it makes of the
 // events (WP-B.2).
 import 'dart:async';
+import 'dart:io' show ProcessException, ProcessResult;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -931,6 +932,17 @@ void main() {
     expect(c.hotspotOtherWifi, isFalse);
     expect(h.log, contains('wifi panel'));
     await c.stopHotspot();
+  });
+
+  test('#381 M-24: a Linux computer without NetworkManager says its network could not be made', () async {
+    final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+    Future<ProcessResult> missing(String exe, List<String> args) async => throw ProcessException(exe, args, 'No such file or directory', 2);
+    final c = Connection(core, hotspot: LinuxHotspot(run: missing));
+    final notices = <ConnectionNotice>[];
+    c.notices.listen(notices.add);
+    await c.startHotspot();
+    await _settle();
+    expect(notices.whereType<HotspotFailed>().single.reason, contains('nmcli'));
   });
 
   test('WP-C.2: a desktop joins no network itself: the link pairs, the user joined it first', () async {

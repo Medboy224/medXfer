@@ -33,6 +33,23 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+// A Unix path masked as a Windows one: its folders may hold spaces, and a quoted path is masked
+// up to its quote (#381, M-6: libmpv's errors name the file opened).
+func TestRedactUnixPathsWithSpaces(t *testing.T) {
+	r := NewRedactor()
+	cases := map[string]string{
+		"open /storage/emulated/0/My Videos/clip.mp4 failed":        "open [PATH] failed",
+		`saved to "/home/amadou/Mes vidéos/mon film.mkv"`:           `saved to "[PATH]"`,
+		"media_kit: cannot open '/sdcard/Download/Mon album/a.mp3'": "media_kit: cannot open '[PATH]'",
+		"read /home/amadou/x.txt: no such file, then /tmp/y":        "read [PATH] no such file, then [PATH]",
+	}
+	for in, want := range cases {
+		if got := r.Redact(in); got != want {
+			t.Errorf("Redact(%q)\n  = %q\nwant %q", in, got, want)
+		}
+	}
+}
+
 func TestRedactIdentity(t *testing.T) {
 	ids := identity()
 	if len(ids) == 0 {
