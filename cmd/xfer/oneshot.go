@@ -43,13 +43,17 @@ type oneShotSend struct {
 	// authorize, when set (xfer send -i), asks the sender's user once the receiver is paired.
 	authorize func(pairing.Result) bool
 
-	once   sync.Once
-	paired chan struct{} // closed once the receiver is paired and the transfer registered
-	l      *transfer.Listener
+	once     sync.Once
+	paired   chan struct{} // closed once the receiver is paired and the transfer registered
+	declined chan struct{} // closed once the sender's user declined: nobody else may pair
+	l        *transfer.Listener
 }
 
+// errDeclined: the sender's user declined the receiver (xfer send -i).
+var errDeclined = errors.New("declined by the sender")
+
 func newOneShotSend(hub *transfer.Hub, base transfer.ID) *oneShotSend {
-	return &oneShotSend{hub: hub, base: base, paired: make(chan struct{})}
+	return &oneShotSend{hub: hub, base: base, paired: make(chan struct{}), declined: make(chan struct{})}
 }
 
 // register makes the transfer joinable by the paired receiver. The pairing calls it before
@@ -59,7 +63,8 @@ func (o *oneShotSend) register(r pairing.Result) error {
 	err := errors.New("a receiver is already paired")
 	o.once.Do(func() {
 		if o.authorize != nil && !o.authorize(r) {
-			err = errors.New("declined by the sender")
+			err = errDeclined
+			close(o.declined)
 			return
 		}
 		var l *transfer.Listener
@@ -72,11 +77,13 @@ func (o *oneShotSend) register(r pairing.Result) error {
 }
 
 // listener waits for the pairing and returns the transfer's data listener, or nil if ctx
-// ends first.
+// ends first or the sender's user declined (#349).
 func (o *oneShotSend) listener(ctx context.Context) *transfer.Listener {
 	select {
 	case <-o.paired:
 		return o.l
+	case <-o.declined:
+		return nil
 	case <-ctx.Done():
 		return nil
 	}
@@ -196,7 +203,7 @@ func startOneShotPairing(ctx context.Context, send *oneShotSend, port int, data 
 		r, err := p.serve(ctx)
 		readyOnce.Do(func() { close(ready) })
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !errors.Is(err, errDeclined) { // a decline is said where it is asked
 				fmt.Printf("[-] Pairing stopped: %v\n", err)
 			}
 			return
@@ -236,11 +243,12 @@ func askTrustFrom(w io.Writer, lines <-chan string) func(context.Context, pairin
 		if name == "" {
 			name = r.Address
 		}
+		dropTyped(lines)
 		fmt.Fprintf(w, "\n[?] '%s' (key %s) offers mutual trust: both devices would then reconnect without a PIN.\n"+
 			"    Accept? [y/N]: ", name, r.Fingerprint.Short())
 		select {
 		case l := <-lines:
-			if a := strings.ToLower(strings.TrimSpace(l)); a == "y" || a == "yes" || a == "o" || a == "oui" {
+			if yesAnswer(l, false) {
 				return true
 			}
 		case <-ctx.Done():
@@ -282,9 +290,43 @@ var stdinLines = sync.OnceValue(func() <-chan string {
 	return lines
 })
 
-// askLine reads the user's answer; ok is false without one: ctx ended, trustPromptTimeout
-// passed, or there is no terminal (#301).
+// typedAhead is how long the lines already typed take to come out of stdinLines: past it, a
+// line was typed once the question was on screen. A stream that never pauses (yes | xfer …)
+// is read past dropAtMost.
+const (
+	typedAhead = 30 * time.Millisecond
+	dropAtMost = time.Second
+)
+
+// dropTyped drops the lines typed before a question: stdinLines keeps a line until someone
+// reads it, and an Enter pressed while xfer send waited answered the next question (#347).
+func dropTyped(lines <-chan string) {
+	end := time.After(dropAtMost)
+	for {
+		select {
+		case _, open := <-lines:
+			if !open {
+				return
+			}
+		case <-time.After(typedAhead):
+			return
+		case <-end:
+			return
+		}
+	}
+}
+
+// yesAnswer reads an answer as yes: y, yes, o, oui; Enter alone too when yes is the default
+// ([Y/n]). Anything else is no (#347).
+func yesAnswer(line string, enterIsYes bool) bool {
+	a := strings.ToLower(strings.TrimSpace(line))
+	return (enterIsYes && a == "") || a == "y" || a == "yes" || a == "o" || a == "oui"
+}
+
+// askLine reads the user's answer, typed after the question; ok is false without one: ctx
+// ended, trustPromptTimeout passed, or there is no terminal (#301).
 func askLine(ctx context.Context) (line string, ok bool) {
+	dropTyped(stdinLines())
 	select {
 	case s, open := <-stdinLines():
 		if open {
@@ -301,8 +343,7 @@ func askLine(ctx context.Context) (line string, ok bool) {
 // yesByDefault reads the answer to a [Y/n] question: Enter alone is yes, but only typed (#301).
 func yesByDefault(ctx context.Context) bool {
 	l, ok := askLine(ctx)
-	ans := strings.TrimSpace(strings.ToLower(l))
-	return ok && (ans == "" || ans == "y" || ans == "yes" || ans == "o" || ans == "oui")
+	return ok && yesAnswer(l, true)
 }
 
 // acceptOffer asks whether to download the offer shown, unless autoAccept: xfer recv

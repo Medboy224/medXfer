@@ -473,8 +473,7 @@ func handleNode() error {
 			}
 			if askingTrust.Load() { // the other device's offer of mutual trust (PAIR-10)
 				askingTrust.Store(false)
-				a := strings.ToLower(text)
-				yes := a == "y" || a == "yes" || a == "o" || a == "oui"
+				yes := yesAnswer(text, false)
 				if t := talk.Load(); t != nil && activeSession != nil {
 					if m, err := t.Answer(yes); err != nil {
 						fmt.Println("[-] Too late: the trust offer has expired.")
@@ -495,7 +494,7 @@ func handleNode() error {
 					printPrompt()
 					continue
 				}
-				if strings.ToLower(text) == "n" {
+				if !yesAnswer(text, true) { // « non », « no »: refused too, not only « n » (#347)
 					activeSession.Send(session.Message{Type: "reject", TransferID: m.Offer.TransferID})
 					fmt.Println("[-] Transfer rejected.")
 					printPrompt()
@@ -1368,6 +1367,9 @@ func recvFromURI(raw string, opts recvSettings) error {
 	localID = id
 	fmt.Printf("[*] Connecting to %s (key %s)...\n", u.Addr(), u.Fingerprint.Short())
 	r, err := pairing.Join(context.Background(), u, recvOptions(id, trust, opts.offerTrust))
+	if errors.Is(err, pairing.ErrNoAnswer) {
+		return fail("[-] The sender did not answer in time.\n")
+	}
 	if err != nil {
 		return fail("[-] The sender refused this device: %v\n", err)
 	}
@@ -1423,9 +1425,30 @@ func receiveAccepted(r pairing.Result, host, keyNote string, opts recvSettings) 
 		return fail("[-] Cannot receive into %s: %v.\n", opts.outDir, err)
 	}
 	if !acceptOffer(opts.autoAccept) {
+		tellRefused(targetAddr, cfg, base)
 		return fail("[-] Download refused.\n")
 	}
 	return pullOffer(targetAddr, opts.outDir, opts.workers, offer, cfg, base)
+}
+
+// tellRefused tells the sender that nothing will be downloaded: DONE, partial, on a data
+// connection of the transfer, so that xfer send ends rather than wait at 0 % (#349). Best
+// effort: a sender gone is not waiting either.
+func tellRefused(targetAddr string, cfg securechan.Config, base transfer.ID) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp4", targetAddr)
+	if err != nil {
+		return
+	}
+	c, err := transfer.JoinFunc(cfg, base)(ctx, raw)
+	if err != nil {
+		raw.Close()
+		return
+	}
+	defer c.Close()
+	_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, _ = c.Write(protocol.AppendDone(nil, protocol.DonePartial))
 }
 
 // printIncoming shows what the sender offers.

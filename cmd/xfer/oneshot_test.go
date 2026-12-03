@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -104,7 +106,7 @@ func TestAskTrustFrom(t *testing.T) {
 	r := pairing.Result{Name: "phone"}
 	for answer, want := range map[string]bool{"y\n": true, "oui\n": true, "\n": false, "n\n": false, "always\n": false} {
 		lines := make(chan string, 1)
-		lines <- answer
+		time.AfterFunc(100*time.Millisecond, func() { lines <- answer }) // typed once asked (#347)
 		var out bytes.Buffer
 		if got := askTrustFrom(&out, lines)(context.Background(), r); got != want {
 			t.Errorf("answer %q: %v, want %v", answer, got, want)
@@ -118,6 +120,76 @@ func TestAskTrustFrom(t *testing.T) {
 	var out bytes.Buffer
 	if askTrustFrom(&out, make(chan string))(ctx, r) {
 		t.Fatal("no answer was taken for a yes")
+	}
+}
+
+// xfer send -i declined by its user: nobody else may pair, so xfer send ends at once rather
+// than wait until Ctrl+C (#349).
+func TestDeclinedSendStopsWaiting(t *testing.T) {
+	base, _ := transfer.NewID()
+	send := newOneShotSend(nil, base)
+	send.authorize = func(pairing.Result) bool { return false }
+	if err := send.register(pairing.Result{}); err == nil {
+		t.Fatal("a declined receiver was registered")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if send.listener(ctx) != nil {
+		t.Fatal("a listener after the sender declined")
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("xfer send went on waiting %v after its user declined", waited.Round(time.Millisecond))
+	}
+}
+
+// A download the receiver refuses ends the send: the sender stopped at 0 % until Ctrl+C (#349).
+func TestRefusedDownloadEndsTheSend(t *testing.T) {
+	t.Setenv("MEDXFER_CONFIG_DIR", t.TempDir())
+	oldWait := trustPromptTimeout
+	trustPromptTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { trustPromptTimeout = oldWait })
+	answers(t, make(chan string)) // the receiver's user answers nothing: refused
+
+	sender, _ := testDevice(t)
+	receiver, _ := testDevice(t)
+	hub, addr := startTestHub(t, sender)
+	src := filepath.Join(t.TempDir(), "a.bin")
+	if err := os.WriteFile(src, []byte("medXfer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	offer, files, err := transfer.BuildOffer([]string{src}, protocol.DefaultChunkSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := transfer.NewID()
+	offer.TransferID = base.String()
+	send := newOneShotSend(hub, base)
+	if err := send.register(pairing.Result{Fingerprint: receiver.Fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan bool, 1)
+	go func() {
+		complete, _ := serveOffer(ctx, cancel, offer, files, send.listener(ctx))
+		served <- complete
+	}()
+
+	localID = receiver
+	_, port, _ := net.SplitHostPort(addr)
+	p, _ := strconv.Atoi(port)
+	r := pairing.Result{Fingerprint: sender.Fingerprint, Name: "PC", Offer: session.Message{Offer: &offer, DataPort: p}}
+	if receiveAccepted(r, "127.0.0.1", "test", recvSettings{outDir: t.TempDir()}) == nil {
+		t.Fatal("a refused download returned no error")
+	}
+	select {
+	case complete := <-served:
+		if complete {
+			t.Fatal("the sender said the receiver took every file")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sender went on waiting after the receiver refused")
 	}
 }
 
