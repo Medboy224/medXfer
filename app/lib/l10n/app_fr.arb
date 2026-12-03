@@ -176,6 +176,7 @@
   "albumLabel": "Album : {name}, {count}",
   "albumPhotos": "{count, plural, =1{1 photo} other{{count} photos}}",
   "albumVideos": "{count, plural, =1{1 vidéo} other{{count} vidéos}}",
+  "albumHidden": "{count} · hors de la galerie",
   "appSplit": "En plusieurs parties : peut ne pas s'installer",
   "mixedNotice": "Envoyez les applications à part des dossiers.",
   "desktopTabs": "Sur un ordinateur, envoyez avec « Envoyer des fichiers » une fois connecté, ou déposez des fichiers sur la fenêtre.",

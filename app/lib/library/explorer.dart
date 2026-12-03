@@ -416,8 +416,8 @@ class Explorer extends ChangeNotifier {
     final albums = await library.albums(k);
     if (!identical(_albums[k], before)) return false;
     final shown = _orders[k]!.album;
-    if (shown.isNotEmpty && !albums.any((a) => a.name == shown)) setOrder(k, _orders[k]!.copyWith(album: ''));
-    if (_same(albums, before, (a, b) => a.name == b.name && a.count == b.count && a.cover == b.cover)) return false;
+    if (shown.isNotEmpty && !albums.any((a) => a.key == shown)) setOrder(k, _orders[k]!.copyWith(album: ''));
+    if (_same(albums, before, (a, b) => a.key == b.key && a.name == b.name && a.count == b.count && a.cover == b.cover)) return false;
     _albums[k] = albums;
     return true;
   }

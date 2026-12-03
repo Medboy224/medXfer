@@ -200,6 +200,9 @@ String _direction(AppLocalizations l, MediaOrder o) => switch (o.sort) {
 /// How many photos or videos.
 String _countOf(AppLocalizations l, MediaKind kind, int n) => kind == MediaKind.video ? l.albumVideos(n) : l.albumPhotos(n);
 
+/// What « Tout » holds: the system's index, which the hidden albums are not part of.
+int _total(List<MediaAlbum> albums) => albums.where((a) => !a.hidden).fold(0, (n, a) => n + a.count);
+
 /// The album shown and how many it holds; touched, the list of albums. Its name takes the accent
 /// while it keeps the grid to one album.
 class _AlbumButton extends StatelessWidget {
@@ -214,12 +217,13 @@ class _AlbumButton extends StatelessWidget {
     final c = context.colors;
     final shown = explorer.order(kind).album;
     final albums = explorer.albums(kind);
+    final album = albums?.where((a) => a.key == shown).firstOrNull;
     final count = albums == null
         ? null
         : shown.isEmpty
-        ? albums.fold(0, (n, a) => n + a.count)
-        : albums.where((a) => a.name == shown).firstOrNull?.count ?? 0;
-    final name = shown.isEmpty ? l.allAlbums : shown;
+        ? _total(albums)
+        : album?.count ?? 0;
+    final name = shown.isEmpty ? l.allAlbums : album?.name ?? shown;
     return Semantics(
       button: true,
       label: l.albumLabel(name, count == null ? '' : _countOf(l, kind, count)),
@@ -282,7 +286,7 @@ class _AlbumSheet extends StatelessWidget {
       builder: (context, _) {
         final albums = explorer.albums(kind) ?? const <MediaAlbum>[];
         final o = explorer.order(kind);
-        Widget row(String value, String label, int count, int? cover) => RadioListTile<String>(
+        Widget row(String value, String label, int count, int? cover, {bool hidden = false}) => RadioListTile<String>(
           key: ValueKey('album-$value'),
           value: value,
           controlAffinity: ListTileControlAffinity.trailing,
@@ -298,7 +302,10 @@ class _AlbumSheet extends StatelessWidget {
             ),
           ),
           title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-          subtitle: Text(_countOf(l, kind, count), style: TextStyle(color: c.muted, fontSize: 12, fontFeatures: tabular)),
+          subtitle: Text(
+            hidden ? l.albumHidden(_countOf(l, kind, count)) : _countOf(l, kind, count),
+            style: TextStyle(color: c.muted, fontSize: 12, fontFeatures: tabular),
+          ),
         );
         return SafeArea(
           child: Column(
@@ -309,16 +316,16 @@ class _AlbumSheet extends StatelessWidget {
               Flexible(
                 child: RadioGroup<String>(
                   groupValue: o.album,
-                  onChanged: (name) {
-                    if (name != null && name != o.album) explorer.setOrder(kind, o.copyWith(album: name));
+                  onChanged: (key) {
+                    if (key != null && key != o.album) explorer.setOrder(kind, o.copyWith(album: key));
                     Navigator.pop(context);
                   },
                   child: ListView(
                     shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
                     children: [
-                      row('', l.allAlbums, albums.fold(0, (n, a) => n + a.count), albums.firstOrNull?.cover),
-                      for (final a in albums) row(a.name, a.name, a.count, a.cover),
+                      row('', l.allAlbums, _total(albums), albums.where((a) => !a.hidden).firstOrNull?.cover),
+                      for (final a in albums) row(a.key, a.name, a.count, a.cover, hidden: a.hidden),
                     ],
                   ),
                 ),
