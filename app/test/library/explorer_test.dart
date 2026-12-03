@@ -83,6 +83,44 @@ void main() {
     e.showCategory(null);
     expect(e.category, isNull);
   });
+
+  test('V4f, screen 29: the albums are read once, again on refresh; an album chosen goes to the platform, and back to all once gone', () async {
+    final library = _Albums();
+    final e = Explorer(library);
+    await e.loadAlbums(MediaKind.images);
+    await e.loadAlbums(MediaKind.images);
+    expect(library.asked, 1);
+    expect([for (final a in e.albums(MediaKind.images)!) (a.name, a.count, a.cover)], [('Camera', 2, 1), ('WhatsApp', 1, 3)]);
+    expect(e.albums(MediaKind.video), isNull);
+
+    e.setOrder(MediaKind.images, e.order(MediaKind.images).copyWith(album: 'WhatsApp'));
+    expect(library.orders.last, const MediaOrder(album: 'WhatsApp'));
+    await Future<void>.delayed(Duration.zero);
+
+    library.list = const [MediaAlbum(name: 'Camera', count: 3, cover: 4)];
+    await e.refresh();
+    expect(library.asked, 2);
+    expect(e.albums(MediaKind.images)!.single.count, 3);
+    expect(e.order(MediaKind.images).album, '');
+    expect(library.orders.last, const MediaOrder());
+  });
+}
+
+class _Albums extends NoLibrary {
+  int asked = 0;
+  List<MediaAlbum> list = const [MediaAlbum(name: 'Camera', count: 2, cover: 1), MediaAlbum(name: 'WhatsApp', count: 1, cover: 3)];
+  final orders = <MediaOrder>[];
+  @override
+  Future<List<MediaAlbum>> albums(MediaKind kind) async {
+    asked++;
+    return list;
+  }
+
+  @override
+  Future<List<MediaEntry>> media(MediaKind kind, {int offset = 0, int limit = 200, MediaOrder order = const MediaOrder()}) async {
+    orders.add(order);
+    return const [];
+  }
 }
 
 class _Sizes extends NoLibrary {

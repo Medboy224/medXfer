@@ -93,7 +93,22 @@ class _Library implements Library {
   @override
   Future<List<MediaEntry>> media(MediaKind kind, {int offset = 0, int limit = 200, MediaOrder order = const MediaOrder()}) async {
     if (offset == 0) orders.add((kind, order));
-    return _media(kind, offset, order);
+    return [
+      for (final m in _media(kind, offset, order))
+        if (order.album.isEmpty || m.album == order.album) m,
+    ];
+  }
+
+  /// Each album once, its count, its first media as its cover.
+  @override
+  Future<List<MediaAlbum>> albums(MediaKind kind) async {
+    final found = <String, MediaAlbum>{};
+    for (final m in _media(kind, 0, const MediaOrder())) {
+      if (m.album.isEmpty) continue;
+      final had = found[m.album];
+      found[m.album] = MediaAlbum(name: m.album, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
+    }
+    return found.values.toList();
   }
 
   List<MediaEntry> _media(MediaKind kind, int offset, MediaOrder order) => offset > 0 || (order.search.isNotEmpty && order.search != 'IMG_2')
@@ -595,15 +610,33 @@ void main() {
     expect(state.selection.isEmpty, isTrue);
   });
 
-  testWidgets('photos by folder', (tester) async {
-    await _app(tester, _Library());
+  testWidgets('V4f, screen 29: the album heads the toolbar; its list counts each; one chosen, the platform keeps its photos, all of them picked by « Tout sélectionner »', (tester) async {
+    final library = _Library();
+    final (_, state) = await _app(tester, library);
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
+    String? textOf(String key) => tester.widget<Text>(find.byKey(Key(key))).data;
+    expect((textOf('album-name'), textOf('album-count')), ('Tout', '3'));
+    expect(find.byType(ChoicePill), findsNothing); // no row of albums over the grid
     expect(find.byKey(const ValueKey('media-3')), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoicePill, 'Camera'));
+
+    await tester.tap(find.byKey(const Key('album-menu')));
     await tester.pumpAndSettle();
+    Finder inRow(String album, String text) => find.descendant(of: find.byKey(ValueKey('album-$album')), matching: find.text(text));
+    expect(inRow('', '3 photos'), findsOneWidget);
+    expect(inRow('Camera', '2 photos'), findsOneWidget);
+    expect(inRow('WhatsApp', '1 photo'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('album-Camera')));
+    await tester.pumpAndSettle();
+
+    expect(library.orders.last, (MediaKind.images, const MediaOrder(album: 'Camera')));
     expect(find.byKey(const ValueKey('media-3')), findsNothing);
     expect(find.byKey(const ValueKey('media-1')), findsOneWidget);
+    final name = tester.widget<Text>(find.byKey(const Key('album-name')));
+    expect((name.data, name.style?.color, textOf('album-count')), ('Camera', tester.element(find.byKey(const Key('album-name'))).colors.accent, '2'));
+    await tester.tap(find.byKey(const Key('select-all')));
+    await tester.pump();
+    expect(state.selection.count, 2);
   });
 
   testWidgets('without the media permission: asked in the tab', (tester) async {
@@ -620,9 +653,15 @@ void main() {
   testWidgets('WP-8.1b: search, sort and layout ask the platform, from the start of the list', (tester) async {
     final library = _Library();
     await _app(tester, library);
+    await tester.ensureVisible(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Musique'));
+    await tester.pumpAndSettle();
+    expect(find.text("Date · Récent d'abord"), findsOneWidget); // the order, where no album heads the bar
+    await tester.ensureVisible(find.text('Photos'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
-    expect(find.text("Date · Récent d'abord"), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('gallery-search-open')));
     await tester.pumpAndSettle();
@@ -644,7 +683,8 @@ void main() {
     expect(library.orders.last.$2.descending, isTrue);
     await tester.tapAt(const Offset(20, 20)); // the sheet closed
     await tester.pumpAndSettle();
-    expect(find.text('Nom · Z → A'), findsOneWidget);
+    final explorer = AppScope.of(tester.element(find.byType(Scaffold).first), listen: false).state.explorer;
+    expect(explorer.order(MediaKind.images), const MediaOrder(sort: MediaSort.name));
 
     await tester.tap(find.byKey(const Key('gallery-layout')));
     await tester.pumpAndSettle();

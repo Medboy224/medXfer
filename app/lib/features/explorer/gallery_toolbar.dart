@@ -13,6 +13,7 @@ import '../../library/selection.dart' show Pick;
 import '../../platform/library.dart';
 import '../../theme.dart';
 import '../../widgets/v4.dart';
+import 'explorer_tabs.dart' show LibraryImage;
 
 /// The kind of media of a tab of the home screen, if it shows media.
 MediaKind? kindOfTab(int index) => switch (index) {
@@ -130,6 +131,9 @@ class _GalleryToolbarState extends State<GalleryToolbar> {
             ),
           );
         }
+        // Photos and videos: their albums at the head of the bar (V4f, screen 29).
+        final byAlbum = kind == MediaKind.images || kind == MediaKind.video ? kind : null;
+        if (byAlbum != null && ex.mediaAllowed == true && ex.albums(byAlbum) == null) unawaited(ex.loadAlbums(byAlbum));
         final String line;
         if (kind == null) {
           line = l.onThisDevice;
@@ -141,9 +145,14 @@ class _GalleryToolbarState extends State<GalleryToolbar> {
           height: 44,
           child: Row(
             children: [
-              const SizedBox(width: 14),
+              const SizedBox(width: 8),
               Expanded(
-                child: Text(line, key: const Key('gallery-line'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13)),
+                child: byAlbum != null
+                    ? _AlbumButton(kind: byAlbum, explorer: ex)
+                    : Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(line, key: const Key('gallery-line'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13)),
+                      ),
               ),
               if (kind != null) ...[
                 IconButton(
@@ -187,6 +196,140 @@ String _direction(AppLocalizations l, MediaOrder o) => switch (o.sort) {
   MediaSort.name => o.descending ? l.orderZA : l.orderAZ,
   MediaSort.size => o.descending ? l.orderLargest : l.orderSmallest,
 };
+
+/// How many photos or videos.
+String _countOf(AppLocalizations l, MediaKind kind, int n) => kind == MediaKind.video ? l.albumVideos(n) : l.albumPhotos(n);
+
+/// The album shown and how many it holds; touched, the list of albums. Its name takes the accent
+/// while it keeps the grid to one album.
+class _AlbumButton extends StatelessWidget {
+  const _AlbumButton({required this.kind, required this.explorer});
+
+  final MediaKind kind;
+  final Explorer explorer;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final shown = explorer.order(kind).album;
+    final albums = explorer.albums(kind);
+    final count = albums == null
+        ? null
+        : shown.isEmpty
+        ? albums.fold(0, (n, a) => n + a.count)
+        : albums.where((a) => a.name == shown).firstOrNull?.count ?? 0;
+    final name = shown.isEmpty ? l.allAlbums : shown;
+    return Semantics(
+      button: true,
+      label: l.albumLabel(name, count == null ? '' : _countOf(l, kind, count)),
+      excludeSemantics: true,
+      child: SizedBox(
+        height: 44,
+        child: InkWell(
+          key: const Key('album-menu'),
+          borderRadius: BorderRadius.circular(controlRadius),
+          onTap: () => unawaited(_albumSheet(context, kind)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    name,
+                    key: const Key('album-name'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: shown.isEmpty ? c.text : c.accent),
+                  ),
+                ),
+                if (count != null) ...[
+                  const SizedBox(width: 6),
+                  Text('$count', key: const Key('album-count'), style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13, fontFeatures: tabular)),
+                ],
+                const SizedBox(width: 4),
+                const Icon(Icons.expand_more_rounded, size: 18),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _albumSheet(BuildContext context, MediaKind kind) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.72),
+  builder: (_) => _AlbumSheet(kind: kind, explorer: AppScope.of(context, listen: false).state.explorer),
+);
+
+/// « Tout », then each album with its newest photo and its count; one touched fills the grid.
+class _AlbumSheet extends StatelessWidget {
+  const _AlbumSheet({required this.kind, required this.explorer});
+
+  final MediaKind kind;
+  final Explorer explorer;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final library = AppScope.of(context, listen: false).state.library;
+    return ListenableBuilder(
+      listenable: explorer,
+      builder: (context, _) {
+        final albums = explorer.albums(kind) ?? const <MediaAlbum>[];
+        final o = explorer.order(kind);
+        Widget row(String value, String label, int count, int? cover) => RadioListTile<String>(
+          key: ValueKey('album-$value'),
+          value: value,
+          controlAffinity: ListTileControlAffinity.trailing,
+          tileColor: value == o.album ? c.soft : null,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          secondary: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: SizedBox.square(
+              dimension: 44,
+              child: cover == null
+                  ? ColoredBox(color: c.chip)
+                  : LibraryImage(cacheKey: 'album:${kind.name}:$cover', load: (px) => library.thumbnail(kind, cover, px)),
+            ),
+          ),
+          title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+          subtitle: Text(_countOf(l, kind, count), style: TextStyle(color: c.muted, fontSize: 12, fontFeatures: tabular)),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 8), child: Text(l.albums, style: titleStyle(16))),
+              Flexible(
+                child: RadioGroup<String>(
+                  groupValue: o.album,
+                  onChanged: (name) {
+                    if (name != null && name != o.album) explorer.setOrder(kind, o.copyWith(album: name));
+                    Navigator.pop(context);
+                  },
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                    children: [
+                      row('', l.allAlbums, albums.fold(0, (n, a) => n + a.count), albums.firstOrNull?.cover),
+                      for (final a in albums) row(a.name, a.name, a.count, a.cover),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
 
 Future<void> _sortSheet(BuildContext context, MediaKind kind) => showModalBottomSheet<void>(
   context: context,

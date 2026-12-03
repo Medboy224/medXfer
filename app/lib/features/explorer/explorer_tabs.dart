@@ -490,7 +490,6 @@ class _Decor extends StatelessWidget {
 }
 
 class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
-  String? _album;
   final ScrollController _scroll = ScrollController();
 
   // The pinch (plan J8, WP-8.1b, real test of 17 November): the grid follows the fingers,
@@ -549,7 +548,7 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
       ? GridLayout.mosaic(groups: _groups, headers: _headers, width: _box.width, aspects: _aspects, gap: _gap, header: _headerHeight)
       : GridLayout.squares(groups: _groups, headers: _headers, width: _box.width, columns: columns, gap: _gap, header: _headerHeight);
 
-  // The photos as the grid shows them (an album chosen, or all).
+  // The photos as the grid shows them.
   List<MediaEntry> _shownItems = const [];
 
   /// [m] brought into view, if out of it: the viewer of photos closes on it, and it flies back
@@ -935,8 +934,8 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
         if (list.items.isEmpty) {
           return list.loading || !list.done ? const Center(child: CircularProgressIndicator()) : _Message(text: list.error ?? l.nothingHere);
         }
-        final albums = <String>{for (final m in list.items) m.album}.where((a) => a.isNotEmpty).toList();
-        final items = _album == null ? list.items : list.items.where((m) => m.album == _album).toList();
+        // The album chosen in the toolbar, if any: the platform keeps its media only.
+        final items = list.items;
         final ex = state.explorer;
         final asList = ex.asList(widget.kind);
         final columns = ex.columns(widget.kind);
@@ -959,21 +958,6 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
         }
         return Column(
           children: [
-            if (albums.length > 1)
-              SizedBox(
-                height: 56,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                  children: [
-                    for (final a in [null, ...albums])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoicePill(label: a ?? l.allAlbums, on: _album == a, onPressed: () => setState(() => _album = a)),
-                      ),
-                  ],
-                ),
-              ),
             Expanded(
               child: NotificationListener<ScrollNotification>(
                 // The next page before the end is reached.
@@ -985,7 +969,7 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
                   builder: (context, box) {
                     _box = box.biggest;
                     if (asList) _rows.measure(context, items, box.maxWidth - 16);
-                    final layoutsKey = (list.items, items.length, _album, byDay, ex.order(widget.kind), box.maxWidth);
+                    final layoutsKey = (list.items, items.length, byDay, ex.order(widget.kind), box.maxWidth);
                     if (layoutsKey != _layoutsKey) {
                       _layoutsKey = layoutsKey;
                       _layouts.clear();
@@ -1015,7 +999,7 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
                     ),
                     );
                     // The same widget while nothing it shows changed: not rebuilt.
-                    final shows = (list.items, items.length, _album, asList, byDay, ex.order(widget.kind), box.biggest, columns, MediaQuery.textScalerOf(context));
+                    final shows = (list.items, items.length, asList, byDay, ex.order(widget.kind), box.biggest, columns, MediaQuery.textScalerOf(context));
                     final hit = _view;
                     final grid = hit != null && hit.$1 == shows ? hit.$2 : view(_scroll, columns, ValueKey('media-${widget.kind.name}'));
                     _view = (shows, grid);

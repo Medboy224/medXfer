@@ -138,10 +138,11 @@ class Library(private val activity: Activity) {
      * One page of a kind of media (images, video, audio): id, name, path, size, date, album (the
      * folder for images and videos, the album for music), duration. Sorted by [sort] (date, name,
      * size) in the order asked; [search], if any, keeps those whose name or album holds it (plan
-     * J8, WP-8.1b: over the whole library, not only the pages already shown).
+     * J8, WP-8.1b: over the whole library, not only the pages already shown); [inAlbum], if any,
+     * those of that album only.
      */
     fun media(
-        kind: String, offset: Int, limit: Int, sort: String, descending: Boolean, search: String,
+        kind: String, offset: Int, limit: Int, sort: String, descending: Boolean, search: String, inAlbum: String,
         done: (List<Map<String, Any?>>?, String?) -> Unit,
     ) = later({
         val uri = collection(kind)
@@ -167,18 +168,45 @@ class Library(private val activity: Activity) {
             )
             // Names in the user's order of letters, not by character codes.
             if (sort == "name") putInt(android.content.ContentResolver.QUERY_ARG_SORT_COLLATION, java.text.Collator.SECONDARY)
+            val where = mutableListOf<String>()
+            val whereArgs = mutableListOf<String>()
             if (search.isNotBlank()) {
                 val like = "%" + search.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                putString(
-                    android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
-                    "(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\')",
-                )
-                putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(like, like))
+                where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\')")
+                whereArgs.addAll(listOf(like, like))
+            }
+            if (inAlbum.isNotEmpty()) {
+                where.add("$album = ?")
+                whereArgs.add(inAlbum)
+            }
+            if (where.isNotEmpty()) {
+                putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, where.joinToString(" AND "))
+                putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, whereArgs.toTypedArray())
             }
             putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, limit)
             putInt(android.content.ContentResolver.QUERY_ARG_OFFSET, offset)
         }
         rows(activity.contentResolver.query(uri, columns.toTypedArray(), args, null))
+    }, done)
+
+    /**
+     * The albums of a kind of media (the folders of photos and videos, the albums of music): each
+     * name once, how many media it holds, and the newest one's id for its cover; the album of the
+     * newest media first. Media without an album are left out.
+     */
+    fun albums(kind: String, done: (List<Map<String, Any?>>?, String?) -> Unit) = later({
+        val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        val found = LinkedHashMap<String, LongArray>() // name -> (count, cover's id)
+        activity.contentResolver.query(
+            collection(kind), arrayOf(MediaStore.MediaColumns._ID, album), null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1)
+                if (name.isNullOrEmpty()) continue
+                found.getOrPut(name) { longArrayOf(0, c.getLong(0)) }[0]++
+            }
+        }
+        found.map { (name, v) -> mapOf("name" to name, "count" to v[0].toInt(), "cover" to v[1]) }
     }, done)
 
     /**
