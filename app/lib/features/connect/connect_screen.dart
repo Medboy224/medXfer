@@ -140,7 +140,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   const SizedBox(height: 10),
                   Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 10), child: Text(l.notSameNetwork, style: titleStyle(15))),
                   if (_c.hotspot.supported) ...[_HotspotCard(busy: _c.hotspotBusy, onOpen: _openHotspot), const SizedBox(height: 10)],
-                  _JoinCard(onScan: scanner.supported ? () => scanAndJoin(context) : null, onPaste: _pasteLink, onPin: () => _askPin(null)),
+                  _JoinCard(
+                    onScan: scanner.supported ? () => scanAndJoin(context, onPin: () => _askPin(null)) : null,
+                    onPaste: _pasteLink,
+                    onPin: () => _askPin(null),
+                  ),
                   const SizedBox(height: 10),
                   Material(
                     color: context.colors.surface,

@@ -131,14 +131,14 @@ class _GroupHotspot extends _Hotspot {
   }
 }
 
-/// A camera that reads [text] at once.
+/// A camera that ends at once with [end]: a link read, or its PIN tab.
 class _Scanner implements QrScanner {
-  const _Scanner(this.text);
-  final String text;
+  const _Scanner(this.end);
+  final QrScan end;
   @override
   bool get supported => true;
   @override
-  Future<String?> scan(BuildContext context) async => text;
+  Future<QrScan?> scan(BuildContext context, {bool pinTab = false}) async => pinTab || end is! QrTypePin ? end : null;
 }
 
 Future<(FakeCore, AppState)> _app(WidgetTester tester, FakeCore core, {Hotspot hotspot = const NoHotspot(), QrScanner scanner = const NoQrScanner()}) async {
@@ -444,11 +444,43 @@ void main() {
   testWidgets('the camera reads a link: paired by it', (tester) async {
     const link = 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.1.30&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000';
     final core = _core()..on('pair_uri', (_) => const FakeAnswer());
-    await _app(tester, core, scanner: const _Scanner(link));
+    await _app(tester, core, scanner: const _Scanner(QrRead(link)));
     await tester.tap(find.byTooltip('Scanner un QR pour rejoindre'));
     await tester.pumpAndSettle();
     expect(core.calls.last.action, 'pair_uri');
     expect(core.calls.last.payload['uri'], link);
+  });
+
+  testWidgets('#442: the camera\'s PIN tab, from the home screen: the PIN window, then paired by it', (tester) async {
+    final core = _core()..on('pair_pin', (_) => const FakeAnswer());
+    await _app(tester, core, scanner: const _Scanner(QrTypePin()));
+    await tester.tap(find.byTooltip('Scanner un QR pour rejoindre'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('pin-address')), '192.168.1.30');
+    await tester.enterText(find.byKey(const Key('pin-field')), '054461');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('pin-ok')));
+    await tester.pumpAndSettle();
+    expect(core.calls.last.action, 'pair_pin');
+    expect(core.calls.last.payload, {'target': '192.168.1.30', 'pin': '054461', 'trust': true});
+  });
+
+  testWidgets('#442: the camera\'s PIN tab, from Connect: the same window as « Taper un PIN »', (tester) async {
+    final core = _core()..on('pair_pin', (_) => const FakeAnswer());
+    await _app(tester, core, scanner: const _Scanner(QrTypePin()));
+    // Three join tiles in a row: the test font, wider than Archivo, needs a wider screen.
+    tester.view.physicalSize = const Size(1440, 2400);
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pumpAndSettle();
+    await _reveal(tester, find.byKey(const Key('scan-qr')));
+    await tester.tap(find.byKey(const Key('scan-qr')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('pin-address')), '192.168.1.30');
+    await tester.enterText(find.byKey(const Key('pin-field')), '054461');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('pin-ok')));
+    await tester.pumpAndSettle();
+    expect(core.calls.last.payload, {'target': '192.168.1.30', 'pin': '054461', 'trust': true});
   });
 
   testWidgets('#218: Wi-Fi off after the scan: said, the panel opened, then the same link joined', (tester) async {
@@ -457,7 +489,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer())
       ..on('set_network_info', (_) => const FakeAnswer());
     final h = _WifiOffHotspot();
-    await _app(tester, core, hotspot: h, scanner: const _Scanner(link));
+    await _app(tester, core, hotspot: h, scanner: const _Scanner(QrRead(link)));
     await tester.tap(find.byTooltip('Scanner un QR pour rejoindre'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('wifi-off')), findsOneWidget);
