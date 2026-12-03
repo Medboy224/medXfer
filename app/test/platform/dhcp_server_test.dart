@@ -9,12 +9,14 @@ import 'package:medxfer/platform/dhcp_server.dart';
 const _mac = [0x3e, 0x45, 0x31, 0xfe, 0x38, 0x91];
 final _server = InternetAddress('169.254.121.148');
 
-/// A client's request: DISCOVER (1) or REQUEST (3), with options.
-Uint8List _request(int type, {List<int> mac = _mac, List<int>? asked, List<int>? serverId, List<int> xid = const [1, 2, 3, 4]}) {
+/// A client's request: DISCOVER (1), REQUEST (3) or RELEASE (7), with options.
+Uint8List _request(int type, {List<int> mac = _mac, List<int>? asked, List<int>? serverId, List<int> xid = const [1, 2, 3, 4], List<int> ciaddr = const [0, 0, 0, 0]}) {
   final b = BytesBuilder()
     ..add([1, 1, 6, 0])
     ..add(xid)
-    ..add(Uint8List(20)) // secs, flags, ciaddr, yiaddr, siaddr, giaddr
+    ..add(Uint8List(4)) // secs, flags
+    ..add(ciaddr)
+    ..add(Uint8List(12)) // yiaddr, siaddr, giaddr
     ..add([...mac, ...Uint8List(10)])
     ..add(Uint8List(192))
     ..add([99, 130, 83, 99])
@@ -89,6 +91,65 @@ void main() {
     expect(leases.leaseFor('b'), isNull, reason: 'full');
     final wide = DhcpLeases(server: InternetAddress('10.42.0.254'), prefix: 24, size: 3);
     expect(wide.leaseFor('a'), isNull, reason: '.255 is the broadcast, the range ends there');
+  });
+
+  group('#381 M-21: a lease is not lost to a refused request nor to another device', () {
+    const other = [0x08, 0x11, 0x96, 0xde, 0x7a, 0x54];
+    const first = [169, 254, 121, 149];
+
+    test('a request refused (NAK) keeps no address', () {
+      final leases = DhcpLeases(server: _server, prefix: 16, size: 1);
+      expect(_read(answerDhcp(_request(3, mac: other, asked: [192, 168, 1, 20]), leases)!).$1, 6);
+      final offer = answerDhcp(_request(1), leases);
+      expect(offer, isNotNull, reason: 'the one address was kept by the refused request');
+      expect(_read(offer!).$2, '169.254.121.149');
+    });
+
+    test('a RELEASE that does not name the address granted frees nothing', () {
+      final leases = DhcpLeases(server: _server, prefix: 16);
+      answerDhcp(_request(1), leases);
+      expect(_read(answerDhcp(_request(3, asked: first, serverId: [169, 254, 121, 148]), leases)!).$1, 5);
+      answerDhcp(_request(7), leases); // forged: this device's hardware address alone
+      expect(_read(answerDhcp(_request(1, mac: other), leases)!).$2, '169.254.121.150', reason: 'the first device keeps its address');
+    });
+
+    test('a RELEASE frees the address only from that address', () {
+      final leases = DhcpLeases(server: _server, prefix: 16);
+      answerDhcp(_request(1), leases);
+      answerDhcp(_request(3, asked: first, serverId: [169, 254, 121, 148]), leases);
+      answerDhcp(_request(7, ciaddr: first), leases, from: InternetAddress('169.254.121.150'));
+      expect(_read(answerDhcp(_request(1, mac: other), leases)!).$2, '169.254.121.150');
+      answerDhcp(_request(7, ciaddr: first), leases, from: InternetAddress('169.254.121.149'));
+      expect(_read(answerDhcp(_request(1, mac: [1, 2, 3, 4, 5, 6]), leases)!).$2, '169.254.121.149', reason: 'its own release frees it');
+    });
+
+    test('an address offered is held a minute, one granted until its lease ends unless asked again', () {
+      var now = DateTime(2026, 12, 3, 10);
+      final leases = DhcpLeases(server: _server, prefix: 16, size: 2, now: () => now);
+      // Made-up devices take the range with offers they never request.
+      answerDhcp(_request(1, mac: [2, 0, 0, 0, 0, 1]), leases);
+      answerDhcp(_request(1, mac: [2, 0, 0, 0, 0, 2]), leases);
+      expect(answerDhcp(_request(1), leases), isNull, reason: 'full');
+      now = now.add(const Duration(seconds: 61));
+      expect(_read(answerDhcp(_request(1), leases)!).$2, '169.254.121.149', reason: 'the offers never requested are free again');
+      expect(_read(answerDhcp(_request(3, asked: first, serverId: [169, 254, 121, 148]), leases)!).$1, 5);
+      expect(_option(answerDhcp(_request(3, asked: first), leases)!, 51), [0, 0, 0x0e, 0x10], reason: 'an hour');
+      // Renewed within the hour, kept; then gone an hour, free.
+      now = now.add(const Duration(minutes: 50));
+      expect(_read(answerDhcp(_request(3, asked: first), leases)!).$1, 5);
+      now = now.add(const Duration(minutes: 50));
+      expect(_read(answerDhcp(_request(1, mac: other), leases)!).$2, '169.254.121.150', reason: 'renewed: still the first device\'s');
+      now = now.add(const Duration(minutes: 61));
+      expect(_read(answerDhcp(_request(1, mac: [2, 0, 0, 0, 0, 3]), leases)!).$2, '169.254.121.149', reason: 'not renewed for an hour: free');
+    });
+
+    test('a request naming another server frees an offer, never an address granted', () {
+      final leases = DhcpLeases(server: _server, prefix: 16);
+      answerDhcp(_request(1), leases);
+      answerDhcp(_request(3, asked: first, serverId: [169, 254, 121, 148]), leases);
+      answerDhcp(_request(3, asked: [192, 168, 1, 20], serverId: [192, 168, 1, 1]), leases);
+      expect(_read(answerDhcp(_request(1, mac: other), leases)!).$2, '169.254.121.150');
+    });
   });
 
   test('wrap-around allocation serves valid /16 leases near the top of the APIPA block', () {

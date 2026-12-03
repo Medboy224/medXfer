@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/connection/ble_link.dart';
@@ -47,12 +48,22 @@ class _Radio implements Ble {
     advertising = advertise;
     started = true;
   }
+  Completer<void>? stopGate; // a stop the radio takes its time over
+  bool replyFails = false; // the other gone before this device's reply
+
   @override
-  Future<void> stop() async => started = false;
+  Future<void> stop() async {
+    if (stopGate case final g?) await g.future;
+    started = false;
+  }
+
   @override
   Stream<BleEvent> get events => _events.stream;
   @override
-  Future<void> reply(String conn, Uint8List data) async => replies[conn] = data;
+  Future<void> reply(String conn, Uint8List data) async {
+    if (replyFails) throw PlatformException(code: 'ble', message: 'gone');
+    replies[conn] = data;
+  }
   @override
   Future<Uint8List> exchange(String device, Uint8List message) {
     if (drops > 0) {
@@ -331,6 +342,62 @@ void main() {
     connection.take(const CoreEvent('disconnected', data: {'reason': 'peer requested disconnect'}));
     await _settle();
     expect((radio.started, link.running, link.paused), (true, true, false));
+  });
+
+  test('#381 M-22: a session that ends while BLE stops for it does not leave BLE paused for good', () async {
+    await connection.openConnect();
+    await _settle();
+    expect(radio.started, isTrue);
+    final gate = radio.stopGate = Completer<void>();
+    connection.take(const CoreEvent('paired', data: {'ip': '10.34.109.23', 'device_name': 'TECNO'}));
+    await _settle();
+    connection.take(const CoreEvent('disconnected', data: {'reason': 'peer requested disconnect'}));
+    await _settle();
+    gate.complete();
+    await _settle();
+    expect((link.paused, link.running, radio.started), (false, true, true), reason: 'the screen still open: BLE looks again');
+  });
+
+  test('#381 M-22: a message whose reply the radio refuses fails quietly, and the next is served', () async {
+    core.on('ble_server', (p) => _reply('ble_server', {'conn': p['conn'], 'data': base64Encode([7, 7])}));
+    await link.start();
+    radio.replyFails = true;
+    radio.add(BleMessage('aa', Uint8List.fromList([1, 2])));
+    await _settle();
+    radio.replyFails = false;
+    radio.add(BleMessage('bb', Uint8List.fromList([3])));
+    await _settle();
+    expect(radio.replies.keys, ['bb']);
+    expect(link.running, isTrue);
+  });
+
+  test('#381 M-22: a network to join that the answer lacks fails the touch, never leaves it connecting', () async {
+    _client(core, {
+      'recognize': {'suffix': 'ab12', 'trusted': true, 'fingerprint': 'FPA', 'alias': 'Phone'},
+      'reply': {'fingerprint': 'FPA', 'outcome': 1, 'band': 2},
+    });
+    await link.start();
+    radio.add(const BleSeen('33:33', -40));
+    await _settle();
+    await link.connect(link.devices.single);
+    expect(link.stage, BleStage.failed);
+    expect(hotspot.joins, isEmpty);
+  });
+
+  test('#381 M-6: the alias given to a trusted device is not logged', () async {
+    final printed = <String>[];
+    final print = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) => printed.add(message ?? '');
+    addTearDown(() => debugPrint = print);
+    _client(core, {
+      'recognize': {'suffix': 'ab12', 'trusted': true, 'fingerprint': 'FPA', 'alias': 'Phone of Fatou'},
+    });
+    await link.start();
+    radio.add(const BleSeen('33:33', -40));
+    await _settle();
+    expect(link.devices.single.name, 'Phone of Fatou');
+    expect(printed.where((l) => l.startsWith('ble: 33:33 is')), isNotEmpty);
+    expect(printed.where((l) => l.contains('Fatou')), isEmpty);
   });
 
   test('touched by an unknown device: the core answers each message, the phone creates its network at 5 GHz, the answer is read', () async {

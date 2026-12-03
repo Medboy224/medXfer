@@ -16,7 +16,7 @@ const _expires = 1900000000; // 2030: never past in these tests
 FakeCore _core() => FakeCore()
   ..on('set_discoverable', (_) => const FakeAnswer())
   ..on('pair_show', (p) => const FakeAnswer(replies: [
-        CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=AAAA&a=192.168.1.20&p=18887&s=x&exp=$_expires', 'expires': _expires, 'instance': 'medXfer-7810'}),
+        CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.1.20&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires', 'expires': _expires, 'instance': 'medXfer-7810'}),
       ]))
   ..on('pair_pin_show', (_) => const FakeAnswer(replies: [
         CoreEvent('pair_pin_shown', data: {'pin': '054 461', 'expires': _expires, 'address': '192.168.1.20:18887', 'instance': 'medXfer-7810'}),
@@ -634,7 +634,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot();
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    final uri = PairLink.withNetwork('medxfer://v1/pair?fp=A&a=10.46.56.232&p=18887&s=x&exp=1900000000',
+    final uri = PairLink.withNetwork('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000',
         const LinkNetwork(ssid: 'AndroidShare_1732', passphrase: 'vvrtsy', security: 2));
     await c.pairLink(PairLink.parse(uri)!);
     expect(h.log, ['permission', 'join AndroidShare_1732 vvrtsy 2']);
@@ -652,7 +652,7 @@ void main() {
     final c = Connection(core, hotspot: h);
     final notices = <ConnectionNotice>[];
     c.notices.listen(notices.add);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=A&ws=Net&wp=x')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=Net&wp=x')!);
     await _settle();
     expect((notices.single as JoinFailed).ssid, 'Net');
     expect(core.calls.where((x) => x.action == 'pair_uri'), isEmpty);
@@ -664,13 +664,13 @@ void main() {
     final c = Connection(core, hotspot: h);
     final notices = <ConnectionNotice>[];
     c.notices.listen(notices.add);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=A&ws=DIRECT-ZA-medXfer&wp=x&wt=1&wb=5')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=DIRECT-ZA-medXfer&wp=x&wt=1&wb=5')!);
     await _settle();
     expect((notices.single as JoinBandMissing).band, WifiBand.ghz5);
     expect(core.calls.where((x) => x.action == 'pair_uri'), isEmpty);
     // The other device made it again at 2.4 GHz: the new QR code joins.
     notices.clear();
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=A&ws=AndroidShare_1853&wp=x&wt=2&wb=2')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=AndroidShare_1853&wp=x&wt=2&wb=2')!);
     await _settle();
     expect(notices, isEmpty);
     expect(core.calls.where((x) => x.action == 'pair_uri'), hasLength(1));
@@ -684,7 +684,7 @@ void main() {
     final c = Connection(core, hotspot: h);
     final notices = <ConnectionNotice>[];
     c.notices.listen(notices.add);
-    final link = PairLink.parse('medxfer://v1/pair?fp=A&ws=Net&wp=x')!;
+    final link = PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=Net&wp=x')!;
     await c.pairLink(link);
     await _settle();
     expect(notices.single, isA<WifiOff>().having((n) => n.link, 'link', link));
@@ -704,7 +704,7 @@ void main() {
     final c = Connection(core, hotspot: h);
     final notices = <ConnectionNotice>[];
     c.notices.listen(notices.add);
-    final link = PairLink.parse('medxfer://v1/pair?fp=A&ws=Net&wp=x')!;
+    final link = PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=Net&wp=x')!;
     await c.joinWithWifiOn(link);
     await _settle();
     expect(notices.single, isA<WifiOff>());
@@ -937,7 +937,7 @@ void main() {
     final core = _core()..on('pair_uri', (_) => const FakeAnswer());
     final h = _DesktopHotspot();
     final c = Connection(core, hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=10.46.56.232&p=18887&s=x&exp=$_expires&ws=Net&wp=secret12&wt=1')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=Net&wp=secret12&wt=1')!);
     expect(h.log, isEmpty);
     expect(core.calls.where((x) => x.action == 'pair_uri'), hasLength(1));
   });
@@ -948,12 +948,62 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot();
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-VF-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-VF-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
     final joined = core.calls.where((x) => x.action == 'set_network_info').last.payload;
     expect(joined['network'], 643355824141);
     expect(core.calls.last.action, 'pair_uri', reason: 'paired once the network is given');
     await c.leaveJoined();
     expect(core.calls.where((x) => x.action == 'set_network_info').last.payload.containsKey('network'), isFalse);
+  });
+
+  group('#381 M-22: a QR code\'s network', () {
+    const fp = 'BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA';
+    const secret = 'q3Lk9xYd0r_2mWz8Vt1pAg';
+    String link({int exp = _expires}) =>
+        'medxfer://v1/pair?fp=$fp&a=169.254.121.148&p=18887&s=$secret&exp=$exp&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1';
+
+    test('is not joined for a link the core will refuse: expired, or missing its own fields', () async {
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer(replies: [CoreEvent('action_error', data: {'error': 'pairing: the QR code has expired'})]));
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      await c.pairLink(PairLink.parse(link(exp: 1))!);
+      await c.pairLink(PairLink.parse('medxfer://v1/pair?a=10.46.56.232&ws=Net&wp=x')!);
+      expect(h.log.where((x) => x.startsWith('join')), isEmpty);
+      expect(core.calls.where((x) => x.action == 'pair_uri'), hasLength(2), reason: 'the core still says why');
+      expect(c.joining, isFalse);
+    });
+
+    test('is left when the pairing it was joined for fails', () async {
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      await c.pairLink(PairLink.parse(link())!);
+      expect(c.joining, isTrue);
+      final id = 'ui-${core.calls.indexWhere((x) => x.action == 'pair_uri') + 1}';
+      c.take(CoreEvent('action_error', id: id, data: {'error': 'failed to pair with 169.254.121.148:18887: refused', 'target': '169.254.121.148:18887'}));
+      await _until(() => h.log.contains('leave'));
+      expect(h.log.last, 'leave');
+      expect(c.joining, isFalse);
+    });
+
+    test('is kept once paired, whatever fails later', () async {
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      await c.pairLink(PairLink.parse(link())!);
+      final id = 'ui-${core.calls.indexWhere((x) => x.action == 'pair_uri') + 1}';
+      c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
+      c.take(CoreEvent('action_error', id: id, data: {'error': 'late'}));
+      await _settle();
+      expect(h.log, isNot(contains('leave')));
+      expect(c.joining, isTrue);
+    });
   });
 
   test("J6c: a session timed out keeps the network joined by a QR code, joined again; a disconnect leaves it", () async {
@@ -962,7 +1012,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot();
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    final link = PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!;
+    final link = PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!;
     await c.pairLink(link);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
     c.take(const CoreEvent('reconnecting', data: {}));
@@ -988,7 +1038,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot()..rejoins.add(Rejoined.back);
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
     final given = core.calls.where((x) => x.action == 'set_network_info').length;
     c.take(const CoreEvent('reconnecting', data: {}));
@@ -1014,7 +1064,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot()..rejoins.add(Rejoined.userElsewhere);
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'A57'}));
     c.take(const CoreEvent('reconnecting', data: {}));
     await _until(() => h.log.contains('leave'));
@@ -1034,7 +1084,7 @@ void main() {
     final h = _FakeHotspot()
       ..rejoins.addAll([Rejoined.gone, Rejoined.gone, Rejoined.notYet, Rejoined.gone, Rejoined.gone, Rejoined.gone]);
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=AndroidShare_8856&wp=K7XQ2MPRT9ZD&wt=3')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'A57'}));
     c.take(const CoreEvent('reconnecting', data: {}));
     await _until(() => h.log.contains('leave'));
@@ -1050,7 +1100,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot();
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
     c.take(const CoreEvent('disconnected', data: {'reason': 'peer requested disconnect'}));
     await _settle();
@@ -1067,7 +1117,7 @@ void main() {
       ..on('pair_uri', (_) => const FakeAnswer());
     final h = _FakeHotspot();
     final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
-    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+    await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
     c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
     c.take(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
     await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -1217,7 +1267,7 @@ void main() {
       final c = Connection(core, network: net, hotspot: h);
       addTearDown(c.dispose);
 
-      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
       c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
 
       // WifiJoin.onLost drops the handle to 0 and emits networkChanged before TCP times out.
@@ -1254,7 +1304,7 @@ void main() {
       final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
       addTearDown(c.dispose);
 
-      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
+      await c.pairLink(PairLink.parse('medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires&ws=DIRECT-ND-medXfer&wp=K7XQ2MPRT9ZD&wt=1')!);
       c.take(const CoreEvent('paired', data: {'ip': '169.254.121.148', 'device_name': 'PC'}));
       c.take(const CoreEvent('reconnecting', data: {}));
       c.take(const CoreEvent('disconnected', data: {'reason': 'connection timed out'}));
