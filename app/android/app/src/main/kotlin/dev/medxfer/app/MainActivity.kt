@@ -22,20 +22,31 @@ import org.json.JSONObject
 // The app's platform side (lib/platform/*.dart): one channel, no plugin. WP-B.4 adds the
 // background service, the network information and the storage.
 class MainActivity : FlutterActivity() {
-    private val hotspot by lazy { LocalHotspot(this) }
+    private val main = Handler(Looper.getMainLooper())
+    private val hotspotLazy = lazy { LocalHotspot(this) }
+    private val hotspot by hotspotLazy
     private var channel: MethodChannel? = null
     // The joined network lost, then joined again: the core gets the new one (DISC-10, J6c).
-    private val join by lazy { WifiJoin(this) { runOnUiThread { channel?.invokeMethod("networkChanged", null) } } }
-    private val p2p by lazy { WifiDirectGroup(this) }
-    private val bleProbe by lazy { BleProbe(this) }
+    private val joinLazy = lazy { WifiJoin(this) { runOnUiThread { channel?.invokeMethod("networkChanged", null) } } }
+    private val join by joinLazy
+    private val p2pLazy = lazy { WifiDirectGroup(this) }
+    private val p2p by p2pLazy
+    private val bleProbeLazy = lazy { BleProbe(this) }
+    private val bleProbe by bleProbeLazy
     private var bleChannel: MethodChannel? = null
     // The path by BLE (WP-D.3): its events go to Dart on its own channel.
     private val bleLazy = lazy { Ble(this) { name, args -> runOnUiThread { bleChannel?.invokeMethod("event", args + ("event" to name)) } } }
     private val ble by bleLazy
-    private val network by lazy { Network(this) }
-    private val storage by lazy { Storage(this) }
-    private val library by lazy { Library(this) }
-    private val pdf by lazy { PdfDocs(this) }
+    private val networkLazy = lazy { Network(this) }
+    private val network by networkLazy
+    private val storageLazy = lazy { Storage(this) }
+    private val storage by storageLazy
+    private val libraryLazy = lazy { Library(this) }
+    private val library by libraryLazy
+    private val pdfLazy = lazy { PdfDocs(this) }
+    private val pdf by pdfLazy
+    private var wifiPanelPoll: Runnable? = null
+    private var destroyed = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -216,15 +227,18 @@ class MainActivity : FlutterActivity() {
                     }
                     // A QR code read by the app's camera screen (QrScanActivity.kt); null: back.
                     "scanQr" -> {
-                        scanAnswer?.invoke(null)
-                        scanAnswer = { result.success(it) }
-                        startActivityForResult(
-                            Intent(this, QrScanActivity::class.java)
-                                .putExtra("title", call.argument<String>("title"))
-                                .putExtra("hint", call.argument<String>("hint"))
-                                .putExtra("log", call.argument<Boolean>("log") == true),
-                            SCAN_REQUEST,
-                        )
+                        scanSlot.replace({ result.success(it) }, null)
+                        try {
+                            startActivityForResult(
+                                Intent(this, QrScanActivity::class.java)
+                                    .putExtra("title", call.argument<String>("title"))
+                                    .putExtra("hint", call.argument<String>("hint"))
+                                    .putExtra("log", call.argument<Boolean>("log") == true),
+                                SCAN_REQUEST,
+                            )
+                        } catch (_: Exception) {
+                            scanSlot.complete(null)
+                        }
                     }
                     "hotspotRejoin" -> join.rejoin { result.success(it) }
                     "hotspotLeave" -> { join.leave(); result.success(null) }
@@ -275,7 +289,7 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private var permissionAnswer: ((Boolean) -> Unit)? = null
+    private val permissionSlot = OneShotSlot<Boolean>()
 
     // The system's brightness, from 0 to 1, where the window sets none of its own.
     private fun systemBrightness(): Double = try {
@@ -293,9 +307,12 @@ class MainActivity : FlutterActivity() {
     private fun askAll(permissions: Array<String>, done: (Boolean) -> Unit) {
         val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) return done(true)
-        permissionAnswer?.invoke(false)
-        permissionAnswer = done
-        requestPermissions(missing.toTypedArray(), PERMISSION_REQUEST)
+        permissionSlot.replace(done, false)
+        try {
+            requestPermissions(missing.toTypedArray(), PERMISSION_REQUEST)
+        } catch (_: Exception) {
+            permissionSlot.complete(false)
+        }
     }
 
     // NEARBY_WIFI_DEVICES (Android 13 on, neverForLocation), the location before: what both the
@@ -314,9 +331,12 @@ class MainActivity : FlutterActivity() {
             Manifest.permission.ACCESS_FINE_LOCATION
         }
         if (checkSelfPermission(required) == PackageManager.PERMISSION_GRANTED) return done(true)
-        permissionAnswer?.invoke(false)
-        permissionAnswer = { done(checkSelfPermission(required) == PackageManager.PERMISSION_GRANTED) }
-        requestPermissions(hotspotPermissions(Build.VERSION.SDK_INT), PERMISSION_REQUEST)
+        permissionSlot.replace({ done(checkSelfPermission(required) == PackageManager.PERMISSION_GRANTED) }, false)
+        try {
+            requestPermissions(hotspotPermissions(Build.VERSION.SDK_INT), PERMISSION_REQUEST)
+        } catch (_: Exception) {
+            permissionSlot.complete(false)
+        }
     }
 
     // BLE's permissions (BLE-12): scan (without the location), advertise and connect from
@@ -333,20 +353,18 @@ class MainActivity : FlutterActivity() {
         askAll(wanted) { done(wanted.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) }
     }
 
-    private var bluetoothAnswer: ((Boolean) -> Unit)? = null
+    private val bluetoothSlot = OneShotSlot<Boolean>()
 
     // The system's request to turn Bluetooth on, which the user answers: an app may not turn it
     // on by itself. done gets whether it is on afterwards.
     private fun turnBluetoothOn(done: (Boolean) -> Unit) {
         if (ble.enabled) return done(true)
-        bluetoothAnswer?.invoke(false)
-        bluetoothAnswer = done
+        bluetoothSlot.replace(done, false)
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), BLUETOOTH_REQUEST)
-        } catch (e: SecurityException) {
-            bluetoothAnswer = null
-            done(false)
+        } catch (_: Exception) {
+            bluetoothSlot.complete(false)
         }
     }
 
@@ -355,50 +373,65 @@ class MainActivity : FlutterActivity() {
     private fun ask(permission: String, done: (Boolean) -> Unit) {
         if (permission == Manifest.permission.POST_NOTIFICATIONS && Build.VERSION.SDK_INT < 33) return done(true)
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return done(true)
-        permissionAnswer?.invoke(false) // a request still open counts as refused
-        permissionAnswer = done
-        requestPermissions(arrayOf(permission), PERMISSION_REQUEST)
+        permissionSlot.replace(done, false) // a request still open counts as refused
+        try {
+            requestPermissions(arrayOf(permission), PERMISSION_REQUEST)
+        } catch (_: Exception) {
+            permissionSlot.complete(false)
+        }
     }
 
-    private var wifiPanelAnswer: ((Boolean) -> Unit)? = null
-    private var scanAnswer: ((String?) -> Unit)? = null
+    private val wifiPanelSlot = OneShotSlot<Boolean>()
+    private val scanSlot = OneShotSlot<String?>()
 
     // The system's Wi-Fi panel, for the user to turn Wi-Fi on: an app cannot, from Android 10 on
     // (#218). always: opened with Wi-Fi on too, for the user to leave a network (WP-D.4). done
     // gets whether it is on once the panel closes.
     private fun openWifiPanel(always: Boolean, done: (Boolean) -> Unit) {
         if (!always && join.wifiOn) return done(true)
-        wifiPanelAnswer?.invoke(false) // a panel still open counts as closed with Wi-Fi off
-        wifiPanelAnswer = done
-        startActivityForResult(Intent(Settings.Panel.ACTION_WIFI), WIFI_PANEL_REQUEST)
+        wifiPanelPoll?.let { main.removeCallbacks(it) }
+        wifiPanelPoll = null
+        wifiPanelSlot.replace(done, false) // a panel still open counts as closed with Wi-Fi off
+        try {
+            startActivityForResult(Intent(Settings.Panel.ACTION_WIFI), WIFI_PANEL_REQUEST)
+        } catch (_: Exception) {
+            wifiPanelSlot.complete(false)
+        }
     }
 
     // Turned on, Wi-Fi is "enabling" for a moment: up to 3 s to be on.
     private fun wifiPanelClosed(done: (Boolean) -> Unit) {
-        val handler = Handler(Looper.getMainLooper())
+        wifiPanelPoll?.let { main.removeCallbacks(it) }
         var tries = 0
-        fun check() {
-            if (join.wifiOn || ++tries >= 10) done(join.wifiOn) else handler.postDelayed({ check() }, 300)
+        var finished = false
+        val check = object : Runnable {
+            override fun run() {
+                if (destroyed || finished) return
+                if (join.wifiOn || ++tries >= 10) {
+                    finished = true
+                    wifiPanelPoll = null
+                    done(join.wifiOn)
+                } else {
+                    main.postDelayed(this, 300)
+                }
+            }
         }
-        check()
+        wifiPanelPoll = check
+        check.run()
     }
 
     @Deprecated("The system's pages answer here; no activity result API without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == SCAN_REQUEST) {
-            val answer = scanAnswer
-            scanAnswer = null
-            answer?.invoke(if (resultCode == RESULT_OK) data?.getStringExtra("text") else null)
+            scanSlot.complete(if (resultCode == RESULT_OK) data?.getStringExtra("text") else null)
             return
         }
         if (requestCode == WIFI_PANEL_REQUEST) {
-            wifiPanelAnswer?.let { wifiPanelClosed(it) }
-            wifiPanelAnswer = null
+            wifiPanelSlot.take()?.let { wifiPanelClosed(it) }
             return
         }
         if (requestCode == BLUETOOTH_REQUEST) {
-            bluetoothAnswer?.invoke(ble.enabled)
-            bluetoothAnswer = null
+            bluetoothSlot.complete(ble.enabled)
             return
         }
         if (!storage.onResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
@@ -407,9 +440,7 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != PERMISSION_REQUEST) return
-        val answer = permissionAnswer
-        permissionAnswer = null
-        answer?.invoke(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+        permissionSlot.complete(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
     }
 
     private var pendingProbe: Intent? = null
@@ -429,9 +460,27 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        if (bleLazy.isInitialized()) ble.close()
-        library.unwatch()
-        pdf.closeAll()
+        destroyed = true
+        wifiPanelPoll?.let { main.removeCallbacks(it) }
+        wifiPanelPoll = null
+        main.removeCallbacksAndMessages(null)
+        permissionSlot.cancel()
+        bluetoothSlot.cancel()
+        wifiPanelSlot.cancel()
+        scanSlot.cancel()
+        channel?.setMethodCallHandler(null)
+        channel = null
+        bleChannel?.setMethodCallHandler(null)
+        bleChannel = null
+        if (bleLazy.isInitialized()) runCatching { ble.close() }
+        if (bleProbeLazy.isInitialized()) runCatching { bleProbe.stop() }
+        if (hotspotLazy.isInitialized()) runCatching { hotspot.close() }
+        if (joinLazy.isInitialized()) runCatching { join.close() }
+        if (p2pLazy.isInitialized()) runCatching { p2p.close() }
+        if (networkLazy.isInitialized()) runCatching { network.close() }
+        if (storageLazy.isInitialized()) runCatching { storage.cancelPending() }
+        if (libraryLazy.isInitialized()) runCatching { library.unwatch() }
+        if (pdfLazy.isInitialized()) runCatching { pdf.closeAll() }
         super.onDestroy()
     }
 

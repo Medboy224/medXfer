@@ -155,22 +155,39 @@ class QrScanActivity : ComponentActivity() {
     private fun start() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-            val provider = future.get()
-            val shown = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
-            val size = ResolutionSelector.Builder()
-                .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
-                .build()
-            val analysis = ImageAnalysis.Builder()
-                .setResolutionSelector(size)
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(reading) { image -> read(image) }
-            provider.unbindAll()
-            val c = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, shown, analysis)
-            camera = c
-            val zoom = c.cameraInfo.zoomState.value
-            if (zoom != null) for ((z, b) in zoomButtons) b.visibility = if (z <= zoom.maxZoomRatio) View.VISIBLE else View.GONE
-            main.postDelayed(refocus, 2000)
+            if (isFinishing || isDestroyed || done) return@addListener
+            try {
+                val provider = future.get()
+                val choice = selectQrCamera(
+                    runCatching { provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrDefault(false),
+                    runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false),
+                )
+                val selector = when (choice) {
+                    CameraChoice.BACK -> CameraSelector.DEFAULT_BACK_CAMERA
+                    CameraChoice.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    CameraChoice.NONE -> {
+                        finish()
+                        return@addListener
+                    }
+                }
+                val shown = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
+                val size = ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .build()
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(size)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                analysis.setAnalyzer(reading) { image -> read(image) }
+                provider.unbindAll()
+                val c = provider.bindToLifecycle(this, selector, shown, analysis)
+                camera = c
+                val zoom = c.cameraInfo.zoomState.value
+                if (zoom != null) for ((z, b) in zoomButtons) b.visibility = if (z <= zoom.maxZoomRatio) View.VISIBLE else View.GONE
+                main.postDelayed(refocus, 2000)
+            } catch (_: Exception) {
+                finish()
+            }
         }, mainExecutor)
     }
 
@@ -193,9 +210,9 @@ class QrScanActivity : ComponentActivity() {
 
     private fun focusAt(x: Float, y: Float) {
         val c = camera ?: return
-        if (preview.width == 0) return
+        if (preview.width <= 0 || preview.height <= 0) return
         val point = preview.meteringPointFactory.createPoint(x, y)
-        c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+        runCatching { c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).build()) }
     }
 
     // The pinch and the buttons share the zoom; a new zoom is focused again on the centre.
@@ -203,7 +220,7 @@ class QrScanActivity : ComponentActivity() {
         val c = camera ?: return
         val state = c.cameraInfo.zoomState.value ?: return
         val z = ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
-        c.cameraControl.setZoomRatio(z)
+        runCatching { c.cameraControl.setZoomRatio(z) }
         paintZoom(z)
         focusAt(preview.width / 2f, preview.height / 2f)
     }
@@ -223,6 +240,7 @@ class QrScanActivity : ComponentActivity() {
         main.removeCallbacks(refocus)
         if (log && !done) Log.i(TAG, "scan: left unread after ${SystemClock.elapsedRealtime() - started} ms, $pictures pictures")
         done = true
+        camera = null
         reading.shutdown()
         super.onDestroy()
     }

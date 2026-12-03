@@ -17,8 +17,13 @@ import java.io.File
 // system's picker: each file opened here, its descriptor handed to the core (STO-16), which
 // closes it.
 class Storage(private val activity: Activity) {
-    private var pickAnswer: ((List<Map<String, Any>>) -> Unit)? = null
-    private var accessAnswer: ((Boolean) -> Unit)? = null
+    private val pickSlot = OneShotSlot<List<Map<String, Any>>>()
+    private val accessSlot = OneShotSlot<Boolean>()
+
+    fun cancelPending() {
+        pickSlot.cancel()
+        accessSlot.cancel()
+    }
 
     fun allFiles(): Boolean = Environment.isExternalStorageManager()
 
@@ -32,44 +37,52 @@ class Storage(private val activity: Activity) {
     /** Opens the system's page of the access to all files for this app; done gets the answer. */
     fun askAllFiles(done: (Boolean) -> Unit) {
         if (allFiles()) return done(true)
-        accessAnswer?.invoke(false)
-        accessAnswer = done
+        accessSlot.replace(done, false)
         val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + activity.packageName))
         try {
             activity.startActivityForResult(intent, REQUEST_ACCESS)
         } catch (e: ActivityNotFoundException) { // some systems have only the general page
-            activity.startActivityForResult(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQUEST_ACCESS)
+            try {
+                activity.startActivityForResult(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQUEST_ACCESS)
+            } catch (_: Exception) {
+                accessSlot.complete(false)
+            }
+        } catch (_: Exception) {
+            accessSlot.complete(false)
         }
     }
 
     /** The system's picker, several files; done gets their descriptors and names. */
     fun pickFiles(done: (List<Map<String, Any>>) -> Unit) {
-        pickAnswer?.invoke(emptyList())
-        pickAnswer = done
+        pickSlot.replace(done, emptyList())
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        activity.startActivityForResult(intent, REQUEST_PICK)
+        try {
+            activity.startActivityForResult(intent, REQUEST_PICK)
+        } catch (_: Exception) {
+            pickSlot.complete(emptyList())
+        }
     }
 
     /** The answers of the system's pages; true when this request was one of them. */
     fun onResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         when (requestCode) {
-            REQUEST_ACCESS -> {
-                accessAnswer?.invoke(allFiles())
-                accessAnswer = null
-            }
+            REQUEST_ACCESS -> accessSlot.complete(allFiles())
             REQUEST_PICK -> {
-                val uris = mutableListOf<Uri>()
-                if (resultCode == Activity.RESULT_OK && data != null) {
+                val uris = if (resultCode == Activity.RESULT_OK && data != null) {
                     val clip = data.clipData
-                    if (clip != null) for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
-                    else data.data?.let { uris.add(it) }
+                    if (clip != null) {
+                        extractClipUris((0 until clip.itemCount).map { clip.getItemAt(it)?.uri }, data.data)
+                    } else {
+                        listOfNotNull(data.data)
+                    }
+                } else {
+                    emptyList()
                 }
-                pickAnswer?.invoke(uris.mapNotNull { open(it) })
-                pickAnswer = null
+                pickSlot.complete(uris.mapNotNull { open(it) })
             }
             else -> return false
         }
@@ -87,10 +100,13 @@ class Storage(private val activity: Activity) {
         return mapOf("fd" to pfd.detachFd(), "name" to name)
     }
 
-    private fun nameOf(uri: Uri): String? =
+    private fun nameOf(uri: Uri): String? = try {
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
+    } catch (_: Exception) {
+        null
+    }
 
     /**
      * Opens a folder of the shared storage in the system's file manager; false if none can. No
