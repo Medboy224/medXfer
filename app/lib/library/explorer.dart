@@ -88,8 +88,29 @@ class Explorer extends ChangeNotifier {
   final _columns = {MediaKind.images: 3, MediaKind.video: 2, MediaKind.audio: 1};
   final _asList = {MediaKind.images: false, MediaKind.video: false, MediaKind.audio: true};
 
+  final _albums = <MediaKind, List<MediaAlbum>>{};
+  final _albumsLoading = <MediaKind>{};
+
   List<AppEntry>? get apps => _apps;
   MediaList media(MediaKind k) => _media[k]!;
+
+  /// The albums of a kind, as [Library.albums] gives them; null until [loadAlbums] read them.
+  List<MediaAlbum>? albums(MediaKind k) => _albums[k];
+
+  /// Reads the albums of a kind, once; [refresh] reads them again.
+  Future<void> loadAlbums(MediaKind k) async {
+    if (_albums.containsKey(k) || !_albumsLoading.add(k)) return;
+    // No notice yet: it may be called while the toolbar builds; the answer notifies.
+    try {
+      _albums[k] = await library.albums(k);
+    } on Object catch (e) {
+      if (kDebugMode) debugPrint('explorer: albums of ${k.name} failed: $e');
+      _albums[k] = const [];
+    } finally {
+      _albumsLoading.remove(k);
+      notifyListeners();
+    }
+  }
 
   /// The order and search of a kind of media.
   MediaOrder order(MediaKind k) => _orders[k]!;
@@ -347,6 +368,9 @@ class Explorer extends ChangeNotifier {
         for (final k in MediaKind.values) {
           changed = await _reloadMedia(k) || changed;
         }
+        for (final k in MediaKind.values) {
+          changed = await _reloadAlbums(k) || changed;
+        }
         for (final c in FileCategory.values) {
           changed = await _reloadFiles(c) || changed;
         }
@@ -381,6 +405,20 @@ class Explorer extends ChangeNotifier {
     _media[k] = MediaList()
       ..items.addAll(items)
       ..done = items.length < want;
+    return true;
+  }
+
+  /// The albums of a kind, if read already. The album shown, gone from the device: all of them
+  /// shown again, rather than an empty grid.
+  Future<bool> _reloadAlbums(MediaKind k) async {
+    final before = _albums[k];
+    if (before == null || _albumsLoading.contains(k) || _disposed) return false;
+    final albums = await library.albums(k);
+    if (!identical(_albums[k], before)) return false;
+    final shown = _orders[k]!.album;
+    if (shown.isNotEmpty && !albums.any((a) => a.name == shown)) setOrder(k, _orders[k]!.copyWith(album: ''));
+    if (_same(albums, before, (a, b) => a.name == b.name && a.count == b.count && a.cover == b.cover)) return false;
+    _albums[k] = albums;
     return true;
   }
 

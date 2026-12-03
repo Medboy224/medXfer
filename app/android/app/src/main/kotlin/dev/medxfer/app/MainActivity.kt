@@ -250,7 +250,9 @@ class MainActivity : FlutterActivity() {
                     "libMedia" -> library.media(
                         call.argument<String>("kind") ?: "images", call.argument<Int>("offset") ?: 0, call.argument<Int>("limit") ?: 200,
                         call.argument<String>("sort") ?: "date", call.argument<Boolean>("descending") ?: true, call.argument<String>("search") ?: "",
+                        call.argument<String>("album") ?: "",
                     ) { v, e -> reply(result, v, e) }
+                    "libAlbums" -> library.albums(call.argument<String>("kind") ?: "images") { v, e -> reply(result, v, e) }
                     "libMediaAt" -> library.mediaAt(call.argument<String>("kind") ?: "images", call.argument<List<String>>("paths") ?: emptyList()) { v, e -> reply(result, v, e) }
                     "libThumbnail" -> library.thumbnail(call.argument<String>("kind") ?: "images", (call.argument<Number>("id") ?: 0).toLong(), call.argument<Int>("size") ?: 256) { v, e -> reply(result, v, e) }
                     "libPrepareSharp" -> {
