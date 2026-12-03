@@ -291,12 +291,17 @@ var stdinLines = sync.OnceValue(func() <-chan string {
 })
 
 // typedAhead is how long the lines already typed take to come out of stdinLines: past it, a
-// line was typed once the question was on screen.
-const typedAhead = 30 * time.Millisecond
+// line was typed once the question was on screen. A stream that never pauses (yes | xfer …)
+// is read past dropAtMost.
+const (
+	typedAhead = 30 * time.Millisecond
+	dropAtMost = time.Second
+)
 
 // dropTyped drops the lines typed before a question: stdinLines keeps a line until someone
 // reads it, and an Enter pressed while xfer send waited answered the next question (#347).
 func dropTyped(lines <-chan string) {
+	end := time.After(dropAtMost)
 	for {
 		select {
 		case _, open := <-lines:
@@ -304,6 +309,8 @@ func dropTyped(lines <-chan string) {
 				return
 			}
 		case <-time.After(typedAhead):
+			return
+		case <-end:
 			return
 		}
 	}

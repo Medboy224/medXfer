@@ -81,6 +81,33 @@ func TestQuestionIgnoresLinesTypedBefore(t *testing.T) {
 	}
 }
 
+// Lines that never pause (yes | xfer send -i) are dropped for a second at most, then read: the
+// question never hangs.
+func TestDropTypedEnds(t *testing.T) {
+	lines := make(chan string)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case lines <- "y\n":
+			case <-stop:
+				return
+			}
+		}
+	}()
+	done := make(chan struct{})
+	go func() {
+		dropTyped(lines)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dropTyped never ended on lines that never pause")
+	}
+}
+
 // The answers every question reads, xfer node's among them, which took anything but « n »
 // for a yes (#347): an explicit yes, or Enter where yes is the default.
 func TestYesAnswer(t *testing.T) {
