@@ -30,7 +30,7 @@ class MediaOrder {
   /// Kept: the media whose name or album holds it; empty: all.
   final String search;
 
-  /// Kept: the media of this album ([MediaEntry.album]); empty: all.
+  /// Kept: the media of this album ([MediaAlbum.key]); empty: all.
   final String album;
 
   MediaOrder copyWith({MediaSort? sort, bool? descending, String? search, String? album}) =>
@@ -46,16 +46,29 @@ class MediaOrder {
 
 /// An album of a kind of media, as the platform counts it over the whole library.
 class MediaAlbum {
-  const MediaAlbum({required this.name, required this.count, required this.cover});
+  const MediaAlbum({required this.name, required this.count, required this.cover, String? key, this.hidden = false}) : key = key ?? name;
 
-  factory MediaAlbum.fromMap(Map<Object?, Object?> m) =>
-      MediaAlbum(name: '${m['name']}', count: (m['count'] as num?)?.toInt() ?? 0, cover: (m['cover'] as num?)?.toInt() ?? 0);
+  factory MediaAlbum.fromMap(Map<Object?, Object?> m) => MediaAlbum(
+    name: '${m['name']}',
+    key: m['key'] as String?,
+    count: (m['count'] as num?)?.toInt() ?? 0,
+    cover: (m['cover'] as num?)?.toInt() ?? 0,
+    hidden: m['hidden'] == true,
+  );
 
   final String name;
+
+  /// What [MediaOrder.album] gives the platform to keep this album: its name, or for a folder
+  /// the system's index does not hold, its path.
+  final String key;
   final int count;
 
   /// The id of its newest media, for its thumbnail.
   final int cover;
+
+  /// Kept out of the system's index (by WhatsApp's .nomedia, #448): read from the disk, and not
+  /// in « Tout ».
+  final bool hidden;
 }
 
 class AppEntry {

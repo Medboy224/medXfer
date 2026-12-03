@@ -49,6 +49,23 @@ class _Storage extends NoReceiveStorage {
 /// A 1×1 PNG: a thumbnail that decodes.
 final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
 
+/// The folder of the photos or videos received on WhatsApp Business, which its .nomedia hides.
+String _hiddenDir(MediaKind kind) =>
+    '/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business ${kind == MediaKind.video ? 'Video' : 'Images'}';
+
+/// What the platform gives from such a folder: ids below zero, no duration.
+List<MediaEntry> _received(MediaKind kind, int n) => [
+  for (var i = 1; i <= n; i++)
+    MediaEntry(
+      id: -i - (kind == MediaKind.video ? 100 : 0),
+      kind: kind,
+      name: 'WA-$i.${kind == MediaKind.video ? 'mp4' : 'jpg'}',
+      path: '${_hiddenDir(kind)}/WA-$i',
+      size: 1 << 20,
+      album: _hiddenDir(kind).split('/').last,
+    ),
+];
+
 /// A phone with two apps, three photos, a song, and a folder.
 class _Library implements Library {
   _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.songs = 1, this.thumbs = false, this.daily = false});
@@ -81,6 +98,10 @@ class _Library implements Library {
   /// The orders asked, kind by kind: done by the platform (WP-8.1b).
   final orders = <(MediaKind, MediaOrder)>[];
 
+  /// The media a .nomedia keeps out of the index (#448), kind by kind: an album of their own,
+  /// keyed by its folder's path.
+  final hidden = <MediaKind, List<MediaEntry>>{};
+
   @override
   bool get supported => true;
   @override
@@ -93,6 +114,7 @@ class _Library implements Library {
   @override
   Future<List<MediaEntry>> media(MediaKind kind, {int offset = 0, int limit = 200, MediaOrder order = const MediaOrder()}) async {
     if (offset == 0) orders.add((kind, order));
+    if (order.album == _hiddenDir(kind)) return offset > 0 ? const [] : hidden[kind] ?? const [];
     return [
       for (final m in _media(kind, offset, order))
         if (order.album.isEmpty || m.album == order.album) m,
@@ -108,7 +130,12 @@ class _Library implements Library {
       final had = found[m.album];
       found[m.album] = MediaAlbum(name: m.album, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
     }
-    return found.values.toList();
+    final out = hidden[kind] ?? const [];
+    return [
+      // The newest: first, as the platform sorts them.
+      if (out.isNotEmpty) MediaAlbum(name: out.first.album, key: _hiddenDir(kind), count: out.length, cover: out.first.id, hidden: true),
+      ...found.values,
+    ];
   }
 
   List<MediaEntry> _media(MediaKind kind, int offset, MediaOrder order) => offset > 0 || (order.search.isNotEmpty && order.search != 'IMG_2')
@@ -637,6 +664,50 @@ void main() {
     await tester.tap(find.byKey(const Key('select-all')));
     await tester.pump();
     expect(state.selection.count, 2);
+  });
+
+  testWidgets('#448: what WhatsApp keeps out of the gallery is an album of its own, by its folder, outside « Tout »; its videos without a duration', (tester) async {
+    final library = _Library(videos: 1)
+      ..hidden[MediaKind.images] = _received(MediaKind.images, 2)
+      ..hidden[MediaKind.video] = _received(MediaKind.video, 1);
+    final (_, state) = await _app(tester, library);
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    String? textOf(String key) => tester.widget<Text>(find.byKey(Key(key))).data;
+    expect((textOf('album-name'), textOf('album-count')), ('Tout', '3')); // the index alone
+    expect(find.byKey(const ValueKey('media--1')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('album-menu')));
+    await tester.pumpAndSettle();
+    final dir = _hiddenDir(MediaKind.images);
+    Finder inRow(String album, String text) => find.descendant(of: find.byKey(ValueKey('album-$album')), matching: find.text(text));
+    expect(inRow('', '3 photos'), findsOneWidget);
+    expect(inRow(dir, 'WhatsApp Business Images'), findsOneWidget);
+    expect(inRow(dir, '2 photos · hors de la galerie'), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('album-$dir')));
+    await tester.pumpAndSettle();
+
+    expect(library.orders.last, (MediaKind.images, MediaOrder(album: dir)));
+    expect(find.byKey(const ValueKey('media--1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('media-1')), findsNothing);
+    expect((textOf('album-name'), textOf('album-count')), ('WhatsApp Business Images', '2'));
+    await tester.tap(find.byKey(const Key('select-all')));
+    await tester.pump();
+    expect(state.selection.count, 2);
+    await tester.tap(find.byKey(const Key('select-all')));
+    await tester.pump();
+
+    await tester.ensureVisible(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 min 0 s'), findsOneWidget); // the indexed video keeps its duration
+    await tester.tap(find.byKey(const Key('album-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('album-${_hiddenDir(MediaKind.video)}')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('media--101')), findsOneWidget);
+    expect(find.text('0 s'), findsNothing);
   });
 
   testWidgets('without the media permission: asked in the tab', (tester) async {
