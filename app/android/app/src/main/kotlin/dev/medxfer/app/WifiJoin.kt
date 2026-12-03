@@ -20,7 +20,7 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
     /** Whether Wi-Fi is on: a network is joined only then, and an app cannot turn it on (Android 10 on). */
-    val wifiOn: Boolean get() = wifi.isWifiEnabled
+    val wifiOn: Boolean get() = runCatching { wifi.isWifiEnabled }.getOrDefault(false)
     private val main = Handler(Looper.getMainLooper())
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var request: NetworkRequest? = null
@@ -53,15 +53,24 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
     fun join(ssid: String, passphrase: String, security: Int, band: String?, done: (Map<String, Any?>?, String?) -> Unit) {
         leave()
         if (!wifiOn) return done(null, WIFI_OFF)
-        if (band == "5" && !wifi.is5GHzBandSupported || band == "6" && !wifi.is6GHzBandSupported) return done(null, NO_BAND)
-        val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
-            if (security == 3) setWpa3Passphrase(passphrase) else setWpa2Passphrase(passphrase)
-        }.build()
-        val r = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // a local network
-            .setNetworkSpecifier(spec)
-            .build()
+        val bandUnsupported = runCatching {
+            band == "5" && !wifi.is5GHzBandSupported || band == "6" && !wifi.is6GHzBandSupported
+        }.getOrDefault(false)
+        if (bandUnsupported) return done(null, NO_BAND)
+        val r = try {
+            val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
+                if (security == 3) setWpa3Passphrase(passphrase) else setWpa2Passphrase(passphrase)
+            }.build()
+            NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // a local network
+                .setNetworkSpecifier(spec)
+                .build()
+        } catch (_: IllegalArgumentException) {
+            return done(null, "invalid_config")
+        } catch (_: Exception) {
+            return done(null, "failed")
+        }
         request = r
         pending = done
         ask(r, isInitial = true, gen = generation, timeoutMs = INITIAL_TIMEOUT_MS)
@@ -102,10 +111,12 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = main.post {
                 if (gen != generation || callback !== this) return@post
-                cm.bindProcessToNetwork(network)
+                runCatching { cm.bindProcessToNetwork(network) }
                 joined = network
-                val address = cm.getLinkProperties(network)?.linkAddresses
-                    ?.firstOrNull { it.address is java.net.Inet4Address }?.address?.hostAddress
+                val address = runCatching {
+                    cm.getLinkProperties(network)?.linkAddresses
+                        ?.firstOrNull { it.address is java.net.Inet4Address }?.address?.hostAddress
+                }.getOrNull()
                 if (address != null) {
                     deliver(address)
                 } else if ((pending != null || rejoinPending != null) && fallbackAddress == null) {
@@ -136,9 +147,9 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
             }.let { }
 
             override fun onLost(network: Network) = main.post {
-                if (gen != generation || callback !== this) return@post
+                if (gen != generation || callback !== this || !shouldHandleNetworkLoss(joined, network)) return@post
                 cancelFallback()
-                cm.bindProcessToNetwork(null)
+                runCatching { cm.bindProcessToNetwork(null) }
                 joined = null
                 callback = null
                 runCatching { cm.unregisterNetworkCallback(this) }
@@ -174,6 +185,7 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
 
     fun leave() {
         generation++
+        main.removeCallbacksAndMessages(null)
         val prev = pending
         pending = null
         val prevRejoin = rejoinPending
@@ -182,9 +194,15 @@ class WifiJoin(context: Context, private val changed: () -> Unit) {
         callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
         callback = null
         joined = null
-        cm.bindProcessToNetwork(null)
+        runCatching { cm.bindProcessToNetwork(null) }
         prev?.invoke(null, "cancelled")
         prevRejoin?.invoke(false)
+    }
+
+    fun close() {
+        pending = null
+        rejoinPending = null
+        leave()
     }
 
     companion object {

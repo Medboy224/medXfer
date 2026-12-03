@@ -14,14 +14,14 @@ import java.net.NetworkInterface
 // time; stop() gives it back.
 class LocalHotspot(private val context: Context) {
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-    private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
-    private var generation = 0
+    private val main = Handler(Looper.getMainLooper())
+    private val state = HotspotState<WifiManager.LocalOnlyHotspotReservation>()
     private var pending: ((Map<String, Any?>?, String?) -> Unit)? = null
 
-    val running: Boolean get() = reservation != null
+    val running: Boolean get() = state.reservation != null
 
     private fun resolve(gen: Int, data: Map<String, Any?>?, error: String?) {
-        if (gen != generation) return
+        if (gen != state.generation) return
         val cb = pending ?: return
         pending = null
         cb(data, error)
@@ -29,40 +29,44 @@ class LocalHotspot(private val context: Context) {
 
     /** Starts the hotspot; done gets its description, or an error ("failed:<reason>"). */
     fun start(done: (Map<String, Any?>?, String?) -> Unit) {
+        main.removeCallbacksAndMessages(null)
         val prev = pending
         pending = done
-        val gen = ++generation
+        val gen = state.nextGeneration()
         prev?.invoke(null, "stopped")
         start(attempts = 8, gen = gen)
     }
 
     private fun start(attempts: Int, gen: Int) {
-        if (gen != generation) return
-        if (reservation != null) {
-            resolve(gen, describe(reservation!!), null)
+        if (gen != state.generation) return
+        val active = state.reservation
+        if (active != null) {
+            resolve(gen, runCatching { describe(active) }.getOrNull(), null)
             return
         }
         val before = ipv4Addresses().keys
-        val main = Handler(Looper.getMainLooper())
         try {
             wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
-                    if (gen != generation) {
-                        r.close()
+                    if (!state.onStarted(gen, r)) {
+                        runCatching { r.close() }
                         return
                     }
-                    reservation = r
                     // The hotspot's own address appears a moment after it starts.
                     main.postDelayed({ describeOnceAddressed(r, before, tries = 8, gen = gen) }, 1500)
                 }
 
                 override fun onStopped() {
-                    if (gen == generation) reservation = null
+                    if (state.onStopped(gen)) {
+                        main.removeCallbacksAndMessages(null)
+                        val cb = pending
+                        pending = null
+                        cb?.invoke(null, "stopped")
+                    }
                 }
 
                 override fun onFailed(reason: Int) {
-                    if (gen != generation) return
-                    reservation = null
+                    if (gen != state.generation) return
                     // Android refuses a start for a while, now and then: just after a stop, or
                     // while the app is not yet in the foreground (probe of WP-B.7: up to ~20 s).
                     // ERROR_INCOMPATIBLE_MODE also means "the system hotspot is on": then the
@@ -84,24 +88,35 @@ class LocalHotspot(private val context: Context) {
             resolve(gen, null, "permission:" + (e.message ?: "denied"))
         } catch (e: IllegalStateException) {
             resolve(gen, null, "state:" + (e.message ?: "busy"))
+        } catch (e: Exception) {
+            resolve(gen, null, "failed:" + (e.message ?: "error"))
         }
     }
 
     fun stop() {
-        generation++
+        main.removeCallbacksAndMessages(null)
         val prev = pending
         pending = null
-        reservation?.close()
-        reservation = null
+        val prevRes = state.clearOnStop()
+        runCatching { prevRes?.close() }
         prev?.invoke(null, "stopped")
+    }
+
+    fun close() {
+        pending = null
+        stop()
     }
 
     // The description once the hotspot has its address, which a slow phone gives later.
     private fun describeOnceAddressed(r: WifiManager.LocalOnlyHotspotReservation, before: Set<String>, tries: Int, gen: Int) {
-        if (gen != generation) return
-        val d = describe(r, before)
-        if (d["address"] == null && tries > 1 && reservation === r) {
-            Handler(Looper.getMainLooper()).postDelayed({ describeOnceAddressed(r, before, tries - 1, gen) }, 500)
+        if (!state.shouldDeliver(gen, r)) return
+        val d = try {
+            describe(r, before)
+        } catch (_: Exception) {
+            return resolve(gen, null, "failed:describe")
+        }
+        if (d["address"] == null && tries > 1 && state.shouldDeliver(gen, r)) {
+            main.postDelayed({ describeOnceAddressed(r, before, tries - 1, gen) }, 500)
             return
         }
         resolve(gen, d, null)
@@ -135,10 +150,13 @@ class LocalHotspot(private val context: Context) {
         /** IPv4 addresses of the interfaces an Android access point usually uses. */
         fun apAddresses(): Set<String> {
             val out = linkedSetOf<String>()
-            for (ni in NetworkInterface.getNetworkInterfaces() ?: return out) {
-                val n = ni.name ?: continue
-                if (!ni.isUp || !isApName(n)) continue
-                ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { out.add(it.hostAddress ?: return@forEach) }
+            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out
+            for (ni in ifaces) {
+                runCatching {
+                    val n = ni.name ?: return@runCatching
+                    if (!ni.isUp || !isApName(n)) return@runCatching
+                    ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { it.hostAddress?.let(out::add) }
+                }
             }
             return out
         }
@@ -146,17 +164,31 @@ class LocalHotspot(private val context: Context) {
         /** Every IPv4 address of the interfaces that are up, with its interface's name. */
         fun ipv4Addresses(): Map<String, String> {
             val out = linkedMapOf<String, String>()
-            for (ni in NetworkInterface.getNetworkInterfaces() ?: return out) {
-                if (!ni.isUp || ni.isLoopback) continue
-                ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { out[it.hostAddress ?: return@forEach] = ni.name }
+            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out
+            for (ni in ifaces) {
+                runCatching {
+                    if (!ni.isUp || ni.isLoopback) return@runCatching
+                    ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { addr ->
+                        addr.hostAddress?.let { out[it] = ni.name }
+                    }
+                }
             }
             return out
         }
 
         /** name=address of every interface that is up, for the probe's report. */
-        fun interfaces(): List<String> =
+        fun interfaces(): List<String> = try {
             (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { ni -> ni.inetAddresses.toList().filterIsInstance<Inet4Address>().map { "${ni.name}=${it.hostAddress}" } }
+                .mapNotNull { ni ->
+                    runCatching {
+                        if (!ni.isUp || ni.isLoopback) return@mapNotNull null
+                        ni.inetAddresses.toList().filterIsInstance<Inet4Address>()
+                            .mapNotNull { addr -> addr.hostAddress?.let { "${ni.name}=$it" } }
+                    }.getOrNull()
+                }
+                .flatten()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }
