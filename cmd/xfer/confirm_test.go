@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
+
+	"github.com/Medboy224/medXfer/pkg/pairing"
 )
 
 // answers replaces the terminal for one test: lines is what stdinLines gives.
@@ -14,9 +17,10 @@ func answers(t *testing.T, lines <-chan string) {
 	t.Cleanup(func() { stdinLines = old })
 }
 
+// typed is a terminal on which line is typed once the question is on screen.
 func typed(line string) <-chan string {
 	c := make(chan string, 1)
-	c <- line
+	time.AfterFunc(100*time.Millisecond, func() { c <- line })
 	return c
 }
 
@@ -31,25 +35,66 @@ func closedInput() <-chan string {
 // receiver paired.
 func TestYesByDefaultNeedsAnAnswer(t *testing.T) {
 	oldWait := trustPromptTimeout
-	trustPromptTimeout = 50 * time.Millisecond
+	trustPromptTimeout = time.Second
 	t.Cleanup(func() { trustPromptTimeout = oldWait })
 	for _, c := range []struct {
 		name string
-		in   <-chan string
+		in   func() <-chan string // the terminal, from the moment the question is asked
 		want bool
 	}{
-		{"no terminal", closedInput(), false},
-		{"nothing typed in time", make(chan string), false},
-		{"Enter", typed("\n"), true},
-		{"yes", typed("y\n"), true},
-		{"no", typed("n\n"), false},
+		{"no terminal", closedInput, false},
+		{"nothing typed in time", func() <-chan string { return make(chan string) }, false},
+		{"Enter", func() <-chan string { return typed("\n") }, true},
+		{"yes", func() <-chan string { return typed("y\n") }, true},
+		{"no", func() <-chan string { return typed("n\n") }, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			answers(t, c.in)
+			answers(t, c.in())
 			if got := yesByDefault(context.Background()); got != c.want {
 				t.Fatalf("yesByDefault = %v; want %v", got, c.want)
 			}
 		})
+	}
+}
+
+// A line typed before a question does not answer it: an Enter pressed while xfer send -i
+// waited for the receiver authorized the sending as soon as the question showed (#347).
+func TestQuestionIgnoresLinesTypedBefore(t *testing.T) {
+	oldWait := trustPromptTimeout
+	trustPromptTimeout = 2 * time.Second
+	t.Cleanup(func() { trustPromptTimeout = oldWait })
+	lines := make(chan string, 2)
+	lines <- "\n" // typed during the wait
+	answers(t, lines)
+	time.AfterFunc(300*time.Millisecond, func() { lines <- "n\n" }) // the answer, once asked
+	if yesByDefault(context.Background()) {
+		t.Fatal("a line typed before the question answered it")
+	}
+
+	// The same for the other device's offer of mutual trust.
+	early := make(chan string, 1)
+	early <- "y\n"
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if askTrustFrom(io.Discard, early)(ctx, pairing.Result{Name: "phone"}) {
+		t.Fatal("a line typed before the trust question accepted mutual trust")
+	}
+}
+
+// The answers every question reads, xfer node's among them, which took anything but « n »
+// for a yes (#347): an explicit yes, or Enter where yes is the default.
+func TestYesAnswer(t *testing.T) {
+	for _, c := range []struct {
+		line       string
+		enterIsYes bool
+		want       bool
+	}{
+		{"\n", true, true}, {"y", true, true}, {" Oui \n", true, true}, {"yes", false, true}, {"o", false, true},
+		{"\n", false, false}, {"n", true, false}, {"non", true, false}, {"no", true, false}, {"x", true, false}, {"nope", true, false},
+	} {
+		if got := yesAnswer(c.line, c.enterIsYes); got != c.want {
+			t.Errorf("yesAnswer(%q, %v) = %v; want %v", c.line, c.enterIsYes, got, c.want)
+		}
 	}
 }
 

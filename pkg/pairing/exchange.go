@@ -40,8 +40,15 @@ func pinCI(initiator, responder identity.Fingerprint) []byte {
 	return pake.LVCat([]byte(pinService), initiator[:], responder[:])
 }
 
-// replyTimeout bounds the wait for pair_accept after pair_secret: no user is involved.
+// replyTimeout bounds the wait for a reply no user is involved in.
 const replyTimeout = 10 * time.Second
+
+// acceptWait bounds the wait for pair_accept: the shower's user may be asked first (xfer send
+// -i), for as long as an answer to mutual trust (#349).
+var acceptWait = TrustAnswerTime + replyTimeout
+
+// ErrNoAnswer: the other device did not answer in time, which says nothing of a refusal.
+var ErrNoAnswer = errors.New("pairing: the other device did not answer in time")
 
 // CodePINRequired is the pair_reject code of a device that is not of mutual trust: a PIN or a
 // QR code is needed (PAIR-12).
@@ -384,7 +391,7 @@ func JoinPIN(ctx context.Context, addr, pin string, o Options) (Result, error) {
 	if err := initiatePIN(ch, conn, pin, o.Identity.Fingerprint, o.DeviceName, o.OfferTrust); err != nil {
 		return Result{}, err
 	}
-	return awaitAccept(ctx, ch, conn, conn.PeerFingerprint(), host, replyTimeout, o)
+	return awaitAccept(ctx, ch, conn, conn.PeerFingerprint(), host, acceptWait, o)
 }
 
 // InitiatePIN is the initiator's side of the PIN path on an open connection, up to its own
@@ -445,7 +452,7 @@ func Join(ctx context.Context, u URI, o Options) (Result, error) {
 	if err := ch.Send(msg); err != nil {
 		return Result{}, err
 	}
-	return awaitAccept(ctx, ch, conn, u.Fingerprint, host, replyTimeout, o)
+	return awaitAccept(ctx, ch, conn, u.Fingerprint, host, acceptWait, o)
 }
 
 // JoinTrusted reaches the device at addr without a code, as a device of mutual trust (P3):
@@ -465,7 +472,7 @@ func JoinTrusted(ctx context.Context, addr string, o Options) (Result, error) {
 	if err := ch.Send(session.Message{Type: TypeHello, DeviceName: o.DeviceName, TrustsYou: true}); err != nil {
 		return Result{}, err
 	}
-	r, err := awaitAccept(ctx, ch, conn, fp, host, replyTimeout, Options{Identity: o.Identity, Trust: o.Trust})
+	r, err := awaitAccept(ctx, ch, conn, fp, host, acceptWait, Options{Identity: o.Identity, Trust: o.Trust})
 	if errors.Is(err, ErrPINRequired) {
 		r.Fingerprint, r.Address = fp, host
 	}
@@ -496,6 +503,9 @@ func dial(ctx context.Context, addr string, cfg securechan.Config) (*securechan.
 func awaitAccept(ctx context.Context, ch *session.Channel, conn *securechan.Conn, fp identity.Fingerprint, host string, wait time.Duration, o Options) (Result, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(wait))
 	resp, err := readPeer(ch)
+	if ne := net.Error(nil); errors.As(err, &ne) && ne.Timeout() {
+		return Result{}, ErrNoAnswer
+	}
 	if err != nil {
 		return Result{}, err
 	}

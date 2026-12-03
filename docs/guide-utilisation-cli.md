@@ -21,8 +21,9 @@ Pour recevoir dans un autre dossier : `xfer recv … --out DOSSIER`.
 
 Dans un script, sans personne pour répondre :
 - `xfer recv … --auto-accept` télécharge sans demander. La confiance mutuelle, elle, se demande toujours.
-- Sans cette option, une question restée sans réponse vaut **non** : pas de terminal, ou rien de tapé en 60 s.
-- Une commande `send`, `recv` ou `node` qui échoue sort avec le code 1.
+- Sans cette option, une question restée sans réponse vaut **non** : pas de terminal, ou rien de tapé en 60 s. Une ligne tapée avant que la question s'affiche ne compte pas.
+- Une question `[Y/n]` accepte Entrée, `y`, `yes`, `o` ou `oui` ; toute autre réponse refuse, `non` et `no` compris.
+- Une commande `send`, `recv` ou `node` qui échoue sort avec le code 1. `xfer send` s'arrête aussi quand l'un des deux refuse : l'émetteur avec `-i`, le receveur à « Confirm download? ».
 
 ## 2. Pourquoi parfois un PIN, parfois rien ?
 
