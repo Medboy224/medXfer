@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../connection/pair_link.dart';
 import '../../l10n/app_localizations.dart';
+import '../../platform/qr_scanner.dart';
 import '../../theme.dart';
 
 /// Asks for the other device's PIN, and its address when [target] is not known yet. Returns
@@ -176,8 +177,22 @@ Future<void> joinByLink(BuildContext context, String text) async {
   await connection.pairLink(link);
 }
 
-/// Opens the camera, then pairs with what it read.
-Future<void> scanAndJoin(BuildContext context) async {
-  final text = await AppScope.of(context, listen: false).state.qrScanner.scan(context);
-  if (text != null && context.mounted) await joinByLink(context, text);
+/// Opens the camera, then pairs with what it read. Its PIN tab runs [onPin], by default the
+/// PIN window of [pairByPin].
+Future<void> scanAndJoin(BuildContext context, {Future<void> Function()? onPin}) async {
+  final end = await AppScope.of(context, listen: false).state.qrScanner.scan(context, pinTab: true);
+  if (!context.mounted) return;
+  switch (end) {
+    case QrRead(:final text):
+      await joinByLink(context, text);
+    case QrTypePin():
+      await (onPin ?? () => pairByPin(context))();
+    case null:
+  }
+}
+
+/// Asks for a device's address and PIN, then pairs with it.
+Future<void> pairByPin(BuildContext context) async {
+  final answer = await askPin(context);
+  if (answer != null && context.mounted) await AppScope.of(context, listen: false).state.connection.pairPin(answer.$1, answer.$2);
 }

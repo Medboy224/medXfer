@@ -7,9 +7,10 @@ library;
 
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../theme.dart';
 import 'folders.dart' show platformChannel;
 import 'qr_scanner.dart';
 
@@ -25,10 +26,54 @@ class NativeQrScanner implements QrScanner {
   bool get supported => Platform.isAndroid;
 
   @override
-  Future<String?> scan(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    return platformChannel.invokeMethod<String>('scanQr', {'title': l.scanQr, 'hint': l.scanHint, 'log': _logScans});
+  Future<QrScan?> scan(BuildContext context, {bool pinTab = false}) async {
+    final answer = await platformChannel.invokeMethod<Object?>('scanQr', scanArguments(context, pinTab: pinTab));
+    return scanEnd(answer);
   }
+}
+
+/// What the camera screen draws (mockup V4, screen 6): the texts in the app's language and the
+/// colors of the theme and accent the user chose. The screen draws them; it picks none.
+@visibleForTesting
+Map<String, Object?> scanArguments(BuildContext context, {required bool pinTab}) {
+  final l = AppLocalizations.of(context);
+  final c = context.colors;
+  final light = Theme.of(context).brightness == Brightness.light;
+  int argb(Color color) => color.toARGB32();
+  return {
+    'title': l.scanTitle,
+    'back': l.backLabel,
+    'tabScan': l.scanQrShort,
+    'tabPin': pinTab ? l.typePin : null,
+    'aim': l.scanAim,
+    'body': l.scanBody,
+    'hint': l.scanHint,
+    'zoom': l.scanZoom,
+    'log': _logScans,
+    'light': light,
+    'colors': {
+      'background': argb(c.background),
+      'section': argb(c.section),
+      'text': argb(c.text),
+      'muted': argb(c.muted),
+      'strong': argb(c.strong),
+      'onStrong': argb(c.onStrong),
+      // The viewfinder stays dark in every theme: it takes the accent's bright shade, which the
+      // light theme keeps for the text of its dark buttons.
+      'bright': argb(light ? c.onStrong : c.accent),
+      'onBright': argb(Palette.dark.background),
+    },
+  };
+}
+
+/// The camera screen's answer: {text} read, {pin} for the PIN tab, null for back.
+@visibleForTesting
+QrScan? scanEnd(Object? answer) {
+  if (answer is! Map) return null;
+  final text = answer['text'];
+  if (text is String) return QrRead(text);
+  if (answer['pin'] == true) return const QrTypePin();
+  return null;
 }
 
 QrScanner systemQrScanner() => Platform.isAndroid ? const NativeQrScanner() : const NoQrScanner();

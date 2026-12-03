@@ -225,17 +225,18 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
-                    // A QR code read by the app's camera screen (QrScanActivity.kt); null: back.
+                    // The app's camera screen (QrScanActivity.kt), drawn with the texts and colors
+                    // the Dart gives: {text} read, {pin} for its PIN tab, null for back.
                     "scanQr" -> {
                         scanSlot.replace({ result.success(it) }, null)
                         try {
-                            startActivityForResult(
-                                Intent(this, QrScanActivity::class.java)
-                                    .putExtra("title", call.argument<String>("title"))
-                                    .putExtra("hint", call.argument<String>("hint"))
-                                    .putExtra("log", call.argument<Boolean>("log") == true),
-                                SCAN_REQUEST,
-                            )
+                            val intent = Intent(this, QrScanActivity::class.java)
+                                .putExtra("log", call.argument<Boolean>("log") == true)
+                                .putExtra("light", call.argument<Boolean>("light") == true)
+                            for (key in QrScanActivity.TEXTS) intent.putExtra(key, call.argument<String>(key))
+                            // A Dart int above 2^31 arrives as a Long: its low 32 bits are the ARGB.
+                            call.argument<Map<String, Number>>("colors")?.forEach { (k, v) -> intent.putExtra("color.$k", v.toLong().toInt()) }
+                            startActivityForResult(intent, SCAN_REQUEST)
                         } catch (_: Exception) {
                             scanSlot.complete(null)
                         }
@@ -382,7 +383,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val wifiPanelSlot = OneShotSlot<Boolean>()
-    private val scanSlot = OneShotSlot<String?>()
+    private val scanSlot = OneShotSlot<Map<String, Any>?>()
 
     // The system's Wi-Fi panel, for the user to turn Wi-Fi on: an app cannot, from Android 10 on
     // (#218). always: opened with Wi-Fi on too, for the user to leave a network (WP-D.4). done
@@ -423,7 +424,15 @@ class MainActivity : FlutterActivity() {
     @Deprecated("The system's pages answer here; no activity result API without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == SCAN_REQUEST) {
-            scanSlot.complete(if (resultCode == RESULT_OK) data?.getStringExtra("text") else null)
+            val text = data?.getStringExtra("text")
+            scanSlot.complete(
+                when {
+                    resultCode != RESULT_OK -> null
+                    text != null -> mapOf("text" to text)
+                    data?.getBooleanExtra("pin", false) == true -> mapOf("pin" to true)
+                    else -> null
+                },
+            )
             return
         }
         if (requestCode == WIFI_PANEL_REQUEST) {
