@@ -1612,7 +1612,8 @@ class _MediaTile extends StatelessWidget {
             ),
             ),
             if (on) _ByColumns((columns) => DecoratedBox(decoration: BoxDecoration(border: Border.all(color: c.strong, width: columns >= 5 ? 2 : 3)))),
-            if (kind == MediaKind.video)
+            // Unknown outside MediaStore (a folder WhatsApp hides): no « 0 s ».
+            if (kind == MediaKind.video && m.durationMs > 0)
               Positioned(
                 left: 4,
                 bottom: 4,
