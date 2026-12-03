@@ -140,8 +140,12 @@ FakeAnswer _reply(String action, Map<String, Object?> data) => FakeAnswer(replie
 
 final _data = base64Encode([1, 2, 3]);
 
-/// The steps of the core's ble_client a test scripts, by name; the others answer with data.
-void _client(FakeCore core, Map<String, Map<String, Object?>> steps) => core.on('ble_client', (p) => _reply('ble_client', steps[p['step']] ?? {'data': _data}));
+/// The steps of the core's ble_client a test scripts, by name; the others answer with data. [at]:
+/// when each step was first asked.
+void _client(FakeCore core, Map<String, Map<String, Object?>> steps, {Map<String, DateTime>? at}) => core.on('ble_client', (p) {
+  at?.putIfAbsent('${p['step']}', DateTime.now);
+  return _reply('ble_client', steps[p['step']] ?? {'data': _data});
+});
 
 void main() {
   late FakeCore core;
@@ -247,18 +251,18 @@ void main() {
       final within = BleLink.holdWithin;
       BleLink.holdWithin = const Duration(milliseconds: 60);
       addTearDown(() => BleLink.holdWithin = within);
+      final at = <String, DateTime>{};
       _client(core, {
         'recognize': {'suffix': '6e2a', 'trusted': false},
-      });
+      }, at: at);
       await link.start();
+      final seen = DateTime.now();
       radio.add(const BleSeen('46:90', -55, holds: true));
-      await _settle();
-      expect(steps('ble_client'), isEmpty);
       // Waited for up to 2 s: a shared CI machine is slow (#293).
-      for (var i = 0; i < 100 && steps('ble_client').isEmpty; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await _until(() => steps('ble_client').isNotEmpty);
       expect(steps('ble_client').where((p) => p['step'] == 'hello').single['conn'], '46:90');
+      // Its link awaited first: no sooner than holdWithin, however slow the machine (#433).
+      expect(at['hello']!.difference(seen), greaterThanOrEqualTo(BleLink.holdWithin));
     });
 
     test('the phone: the computer it recognized stays connected, held, and is never forgotten for silence', () async {
@@ -518,18 +522,20 @@ void main() {
     BleLink.servedQuiet = const Duration(milliseconds: 80);
     addTearDown(() => BleLink.servedQuiet = quiet);
     core.on('ble_server', (_) => _reply('ble_server', {'conn': 'aa', 'data': _data}));
+    final at = <String, DateTime>{};
     _client(core, {
       'recognize': {'suffix': '6e2a', 'trusted': false},
-    });
+    }, at: at);
     await link.start();
+    final served = DateTime.now();
     radio.add(BleMessage('aa', Uint8List.fromList([1]))); // the other recognizes this one
     await _settle();
     radio.add(const BleSeen('11:11', -60));
-    await _settle();
-    expect(steps('ble_client'), isEmpty);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    await _settle();
+    await _until(() => link.devices.any((d) => d.recognized));
     expect(link.devices.map((d) => d.name), ['medXfer-6e2a']);
+    // Not while the other recognizes this one: no sooner than servedQuiet after its message,
+    // however slow the machine (#433).
+    expect(at['hello']!.difference(served), greaterThanOrEqualTo(BleLink.servedQuiet));
   });
 
   test('a recognition with no answer is given up: the next device has its turn, the first waits retryAfter', () async {
