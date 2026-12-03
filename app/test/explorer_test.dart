@@ -6,7 +6,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/app.dart';
 import 'package:medxfer/app_state.dart';
@@ -51,13 +53,13 @@ final _png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 
 /// A phone with two apps, three photos, a song, and a folder.
 class _Library implements Library {
-  _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.songs = 1, this.thumbs = false, this.daily = false});
+  _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.songs = 1, this.documents = 1, this.thumbs = false, this.daily = false});
 
   /// Each photo on a day of its own, the latest first: as many days as photos.
   final bool daily;
 
-  /// How many videos and songs the phone holds.
-  final int videos, songs;
+  /// How many videos, songs and documents the phone holds.
+  final int videos, songs, documents;
 
   /// Its thumbnails: each its own bytes (none otherwise).
   final bool thumbs;
@@ -198,6 +200,8 @@ class _Library implements Library {
       : switch (category) {
           FileCategory.documents => [
             const FileEntry(name: 'rapport.pdf', path: '/storage/emulated/0/Documents/rapport.pdf', dir: false, size: 2 << 20),
+            for (var i = 2; i <= documents; i++)
+              FileEntry(name: 'doc-$i.pdf', path: '/storage/emulated/0/Documents/doc-$i.pdf', dir: false, size: 1 << 20),
             if (long) const FileEntry(name: _longName, path: '/storage/emulated/0/Documents/$_longName', dir: false, size: 2 << 20),
           ],
           _ => const [],
@@ -1877,6 +1881,61 @@ void main() {
     await tester.tap(find.text('Documents'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('play-rapport.pdf')), findsNothing);
+  });
+
+  testWidgets('#430: first vertical scroll works right after closing PDF via Android predictive back', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final pdf = _FakePdf();
+      await _app(tester, _Library(documents: 30), pdf: pdf);
+      final doc = await _openPdf(tester, pdf);
+      expect(find.byKey(const Key('pdf-pages')), findsOneWidget);
+
+      const codec = StandardMethodCodec();
+      Future<void> backGesture(String method, [Object? args]) =>
+          tester.binding.defaultBinaryMessenger.handlePlatformMessage('flutter/backgesture', codec.encodeMethodCall(MethodCall(method, args)), null);
+
+      await backGesture('startBackGesture', <String, Object>{'touchOffset': <double>[10.0, 300.0], 'progress': 0.1, 'swipeEdge': 0});
+      await tester.pump();
+      await backGesture('updateBackGestureProgress', <String, Object>{'touchOffset': <double>[120.0, 300.0], 'progress': 0.5, 'swipeEdge': 0});
+      await tester.pump();
+      await backGesture('commitBackGesture');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final list = find.byKey(const ValueKey('files-documents'));
+      expect(list, findsOneWidget);
+      await tester.drag(list, const Offset(0, -300));
+      await tester.pumpAndSettle();
+
+      final scroll = tester.state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first).position;
+      expect(scroll.pixels, greaterThan(0), reason: 'first scroll gesture after exiting PDF must scroll the explorer');
+      expect(find.byKey(const Key('pdf-pages')), findsNothing);
+      expect(doc.closed, isTrue);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('#430: first vertical scroll works right after closing PDF via close button', (tester) async {
+    final pdf = _FakePdf();
+    await _app(tester, _Library(documents: 30), pdf: pdf);
+    final doc = await _openPdf(tester, pdf);
+    expect(find.byKey(const Key('pdf-pages')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final list = find.byKey(const ValueKey('files-documents'));
+    expect(list, findsOneWidget);
+    await tester.drag(list, const Offset(0, -300));
+    await tester.pumpAndSettle();
+
+    final scroll = tester.state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first).position;
+    expect(scroll.pixels, greaterThan(0));
+    expect(find.byKey(const Key('pdf-pages')), findsNothing);
+    expect(doc.closed, isTrue);
   });
 
   test('24 November: the layouts and orders, kept and given back at the next start', () async {
