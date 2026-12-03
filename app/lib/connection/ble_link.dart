@@ -288,8 +288,14 @@ class BleLink extends ChangeNotifier {
     if (inSession && _running) {
       unawaited(
         stop().then((_) {
-          _paused = true;
-          notifyListeners();
+          if (_disposed) return;
+          // The session may have ended while the radio stopped: paused only if it still runs.
+          if (connection.session != null) {
+            _paused = true;
+            notifyListeners();
+          } else if (connection.showing) {
+            unawaited(start(ask: false));
+          }
         }),
       );
     } else if (!inSession && _paused) {
@@ -487,16 +493,23 @@ class BleLink extends ChangeNotifier {
   // The server side: another device touched this one.
 
   Future<void> _serve(BleMessage m) async {
-    final own = await _bands();
-    final r = await _step('ble_server', {'conn': m.conn, 'step': 'message', 'data': base64Encode(m.data), 'create': own.create, 'join': own.join});
-    if (r == null) return;
-    if (r['data'] case final String data) await ble.reply(m.conn, base64Decode(data));
-    if (r['request'] case final Map<String, Object?> request) {
-      // The other's user touched this device: its request authenticated, by the pair's key or
-      // the PIN typed. The recognition before it says nothing of the touch.
-      _clock = null;
-      _startClock('request${request['trusted'] == true ? '' : ' after the PIN'}');
-      await _answer(m.conn, request, own);
+    final Map<String, Object?>? r;
+    try {
+      final own = await _bands();
+      r = await _step('ble_server', {'conn': m.conn, 'step': 'message', 'data': base64Encode(m.data), 'create': own.create, 'join': own.join});
+      if (r == null) return;
+      if (r['data'] case final String data) await ble.reply(m.conn, base64Decode(data));
+      if (r['request'] case final Map<String, Object?> request) {
+        // The other's user touched this device: its request authenticated, by the pair's key or
+        // the PIN typed. The recognition before it says nothing of the touch.
+        _clock = null;
+        _startClock('request${request['trusted'] == true ? '' : ' after the PIN'}');
+        await _answer(m.conn, request, own);
+      }
+    } on PlatformException catch (e) {
+      // The other gone before the reply: its next message starts afresh (#381, M-22).
+      debugPrint('ble: reply to ${m.conn} failed (${e.message ?? e.code})');
+      return;
     }
     if (r['network'] case final Map<String, Object?> network) {
       // Skip joining a BLE-created network if a LAN session or pairing attempt is already active.
@@ -562,7 +575,8 @@ class BleLink extends ChangeNotifier {
         ..suffix = peer['suffix'] as String?
         ..alias = peer['alias'] as String?
         ..fingerprint = peer['fingerprint'] as String?;
-      debugPrint('ble: ${d.device} is ${d.name}, ${clock.elapsedMilliseconds} ms');
+      // The alias a user gave a trusted device stays out of the log (chapter 13, #381 M-6).
+      debugPrint('ble: ${d.device} is ${d.trusted ? 'a trusted device' : d.name}, ${clock.elapsedMilliseconds} ms');
       // Its connection closed: kept open, the other's recognition of this device hung over it
       // (7 November). Touching it connects again. A computer's, which this phone holds, stays.
       unawaited(ble.release(d.device));
@@ -718,6 +732,8 @@ class BleLink extends ChangeNotifier {
         _set(BleStage.connecting);
         if (r['network'] case final Map<String, Object?> network) {
           await _joinAndConnect(network, fingerprint, trusted: trusted);
+        } else {
+          _set(BleStage.failed, 'join'); // nothing to join: never left connecting (#381, M-22)
         }
       case 2: // this device creates it, at the band the other agreed
         _set(BleStage.networking);

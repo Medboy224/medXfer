@@ -15,8 +15,18 @@ import 'dart:io';
 import 'dart:typed_data';
 
 /// Who got which address: one per device (its hardware address), within the server's subnet.
+/// An address offered is held [offerHold], one granted [leaseTime] from its last request: then
+/// free again, so that devices gone, or made up, do not keep the range full (#381, M-21).
 class DhcpLeases {
-  DhcpLeases({required this.server, required this.prefix, this.size = 200, this.wrap = false});
+  DhcpLeases({
+    required this.server,
+    required this.prefix,
+    this.size = 200,
+    this.wrap = false,
+    this.offerHold = const Duration(minutes: 1),
+    this.leaseTime = const Duration(hours: 1),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   /// The server's address, the group's.
   final InternetAddress server;
@@ -28,7 +38,12 @@ class DhcpLeases {
   /// Whether to wrap around inside the subnet when the server's address is near the top.
   final bool wrap;
 
+  final Duration offerHold, leaseTime;
+  final DateTime Function() _now;
+
   final _byMac = <String, int>{};
+  final _until = <String, DateTime>{};
+  final _granted = <String>{};
 
   int get _serverInt => _toInt(server.rawAddress);
   int get _mask => prefix == 0 ? 0 : (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF;
@@ -36,10 +51,21 @@ class DhcpLeases {
   /// The subnet mask, for the clients.
   Uint8List get mask => _fromInt(_mask);
 
-  /// The address [mac] has, or a free one; null once the range is full.
+  void _expire() {
+    final now = _now();
+    for (final mac in [for (final e in _until.entries) if (!now.isBefore(e.value)) e.key]) {
+      release(mac);
+    }
+  }
+
+  /// The address [mac] has, or a free one, held for it [offerHold]; null once the range is full.
   int? leaseFor(String mac) {
+    _expire();
     final had = _byMac[mac];
-    if (had != null) return had;
+    if (had != null) {
+      if (!_granted.contains(mac)) _until[mac] = _now().add(offerHold);
+      return had;
+    }
     final taken = _byMac.values.toSet();
     final net = _serverInt & _mask;
     final hostMask = ~_mask & 0xFFFFFFFF;
@@ -50,27 +76,45 @@ class DhcpLeases {
       // Not the subnet's own address, server, or broadcast, nor a .0/.255 some stacks refuse.
       if ((a & _mask) != net || host == 0 || host == hostMask || a == _serverInt) continue;
       if ((a & 0xFF) == 0 || (a & 0xFF) == 0xFF || taken.contains(a)) continue;
+      _until[mac] = _now().add(offerHold);
       return _byMac[mac] = a;
     }
     return null;
   }
 
-  /// [mac] asks for [address]: its own, or a free one of the range, is granted.
+  /// [mac] asks for [address]: its own, or a free one of the range, is granted for [leaseTime].
+  /// Refused, nothing is kept for it.
   bool grant(String mac, int address) {
-    final had = _byMac[mac];
-    if (had != null) return had == address;
-    final offered = leaseFor(mac);
-    return offered == address;
+    final fresh = !_byMac.containsKey(mac);
+    if (leaseFor(mac) != address) {
+      if (fresh) release(mac);
+      return false;
+    }
+    _granted.add(mac);
+    _until[mac] = _now().add(leaseTime);
+    return true;
   }
 
-  void release(String mac) => _byMac.remove(mac);
+  /// [mac] took another server's offer: the address it was offered, never one granted, is free.
+  void declineOffer(String mac) {
+    if (!_granted.contains(mac)) release(mac);
+  }
+
+  /// Frees [mac]'s address; with [address], only if it is the one [mac] has.
+  void release(String mac, [int? address]) {
+    if (address != null && _byMac[mac] != address) return;
+    _byMac.remove(mac);
+    _until.remove(mac);
+    _granted.remove(mac);
+  }
 }
 
 const _magic = [99, 130, 83, 99];
 const _discover = 1, _offer = 2, _request = 3, _ack = 5, _nak = 6, _release = 7;
 
 /// The answer to one DHCP request, or null: not a request for this server, or nothing to say.
-Uint8List? answerDhcp(Uint8List q, DhcpLeases leases, {Duration lease = const Duration(hours: 1)}) {
+/// [from]: the address the request came from; a RELEASE counts only from the address it frees.
+Uint8List? answerDhcp(Uint8List q, DhcpLeases leases, {InternetAddress? from}) {
   if (q.length < 240 || q[0] != 1 || q[1] != 1 || q[2] != 6) return null; // a BOOTREQUEST, Ethernet
   if (q[236] != _magic[0] || q[237] != _magic[1] || q[238] != _magic[2] || q[239] != _magic[3]) return null;
   final options = _options(q.sublist(240));
@@ -79,7 +123,7 @@ Uint8List? answerDhcp(Uint8List q, DhcpLeases leases, {Duration lease = const Du
   final server = _toInt(leases.server.rawAddress);
   final serverId = options[54];
   if (serverId != null && serverId.length == 4 && _toInt(serverId) != server) {
-    if (type == _request) leases.release(mac); // it chose another server
+    if (type == _request) leases.declineOffer(mac); // it chose another server
     return null;
   }
   int reply;
@@ -99,7 +143,10 @@ Uint8List? answerDhcp(Uint8List q, DhcpLeases leases, {Duration lease = const Du
         reply = _nak;
       }
     case _release:
-      leases.release(mac);
+      // RFC 2131: the client's address in ciaddr, sent from it. The hardware address alone is
+      // anyone's to forge.
+      final ciaddr = q.sublist(12, 16);
+      if (from == null || from.rawAddress.length != 4 || _toInt(from.rawAddress) == _toInt(ciaddr)) leases.release(mac, _toInt(ciaddr));
       return null;
     default:
       return null;
@@ -120,7 +167,7 @@ Uint8List? answerDhcp(Uint8List q, DhcpLeases leases, {Duration lease = const Du
     ..add([54, 4, ...leases.server.rawAddress]);
   if (reply != _nak) {
     out
-      ..add([51, 4, ..._fromInt(lease.inSeconds)])
+      ..add([51, 4, ..._fromInt(leases.leaseTime.inSeconds)])
       ..add([1, 4, ...leases.mask]);
   }
   out.add([255]);
@@ -166,7 +213,7 @@ class DhcpServer {
       if (event != RawSocketEvent.read) return;
       final d = socket.receive();
       if (d == null) return;
-      final reply = answerDhcp(d.data, s.leases);
+      final reply = answerDhcp(d.data, s.leases, from: d.address);
       if (reply != null) socket.send(reply, InternetAddress('255.255.255.255'), 68);
     });
     return s;

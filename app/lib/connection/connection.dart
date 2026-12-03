@@ -309,6 +309,7 @@ class Connection extends ChangeNotifier {
   bool _gaveNet = false; // a desktop gave the core its own network's interface (pushNetwork)
   LinkNetwork? _joined;
   Timer? _giveUp; // the joined network kept after a session timed out (rejoinFor)
+  String? _linkPair; // the pair_uri a QR code's network was joined for, until it pairs (M-22)
 
   /// How long the joined network is kept, and joined again if lost, once its session timed out:
   /// as long as the core dials it again (redialFor, J6c). Then left.
@@ -834,7 +835,9 @@ class Connection extends ChangeNotifier {
   /// first (Android; on a desktop the user joins it in the system's settings beforehand).
   Future<void> pairLink(PairLink link) async {
     final n = link.network;
-    if (n != null && hotspot.canJoin && _joined?.ssid != n.ssid) {
+    var joined = false;
+    // A link the core will refuse joins no network: the core still says why (M-22).
+    if (n != null && hotspot.canJoin && _joined?.ssid != n.ssid && link.usableAt(DateTime.now())) {
       _hotspotBusy = true;
       notifyListeners();
       try {
@@ -844,6 +847,7 @@ class Connection extends ChangeNotifier {
         }
         _joinedMhz = (await hotspot.join(n.ssid, n.passphrase, security: n.security, band: n.band)).frequency;
         _joined = n;
+        joined = true;
         await pushNetwork();
       } on PlatformException catch (e) {
         _notices.add(switch (e.code) {
@@ -857,7 +861,20 @@ class Connection extends ChangeNotifier {
         notifyListeners();
       }
     }
-    await pairUri(link.uri);
+    final reply = await _pairUri(link.uri);
+    if (!joined) return;
+    if (reply.ok && reply.first('action_error') == null) {
+      _linkPair = reply.id; // its failure, told later, leaves the network
+    } else {
+      _linkFailed();
+    }
+  }
+
+  /// The pairing a QR code's network was joined for failed: that network is left, unless a
+  /// session holds it.
+  void _linkFailed() {
+    _linkPair = null;
+    if (_session == null) unawaited(leaveJoined());
   }
 
   /// The system's Wi-Fi panel for the user to turn Wi-Fi on, then [link] joined at once: the QR
@@ -869,6 +886,7 @@ class Connection extends ChangeNotifier {
 
   /// Leaves the access point joined by [pairLink]: back to the usual network.
   Future<void> leaveJoined() async {
+    _linkPair = null;
     _giveUp?.cancel();
     _giveUp = null;
     _rejoinTimer?.cancel();
@@ -983,7 +1001,9 @@ class Connection extends ChangeNotifier {
   }
 
   /// Pairs with the device whose QR code was scanned, or whose link was pasted.
-  Future<void> pairUri(String uri) => _call('pair_uri', {'uri': uri.trim(), if (remember) 'trust': true});
+  Future<void> pairUri(String uri) => _pairUri(uri);
+
+  Future<CoreReply> _pairUri(String uri) => _call('pair_uri', {'uri': uri.trim(), if (remember) 'trust': true});
 
   // The path by BLE (bible §6.6, BleLink): the network created or joined as for a QR code, then
   // the session on it.
@@ -1101,7 +1121,7 @@ class Connection extends ChangeNotifier {
 
   Future<void> rename(TrustedDevice d, String name) => _call('trust_rename', {'fingerprint': d.fingerprint, 'name': name.trim()});
 
-  Future<void> _call(String action, [Map<String, Object?>? payload]) async {
+  Future<CoreReply> _call(String action, [Map<String, Object?>? payload]) async {
     final reply = await core.call(action, payload);
     if (reply.id != null) _mine.add(reply.id!);
     for (final e in reply.events) {
@@ -1110,6 +1130,7 @@ class Connection extends ChangeNotifier {
     if (!reply.ok && reply.error != null && reply.first('action_error') == null) {
       _error(reply.error!);
     }
+    return reply;
   }
 
   // Events: the replies of the actions and what the core tells everyone, alike.
@@ -1141,6 +1162,7 @@ class Connection extends ChangeNotifier {
       case 'pin_needed':
         _pinNeeded = (m['target'] as String?) ?? '';
       case 'paired':
+        _linkPair = null; // the network now holds a session
         _bleUnjoined?.cancel();
         _bleUnjoined = null;
         _rejoinTimer?.cancel();
@@ -1268,6 +1290,7 @@ class Connection extends ChangeNotifier {
         } else {
           _error(error);
         }
+        if (e.id != null && e.id == _linkPair) _linkFailed();
       default:
         return;
     }

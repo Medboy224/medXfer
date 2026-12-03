@@ -40,7 +40,7 @@ FakeCore _core() => FakeCore()
   ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57', 'instance': 'medXfer-7810'})]))
   ..on('set_discoverable', (_) => const FakeAnswer())
   ..on('pair_show', (_) => const FakeAnswer(replies: [
-        CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=AAAA&a=192.168.1.20&p=18887&s=x&exp=$_expires', 'expires': _expires, 'instance': 'medXfer-7810'}),
+        CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.1.20&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires', 'expires': _expires, 'instance': 'medXfer-7810'}),
       ]))
   ..on('pair_pin_show', (_) => const FakeAnswer(replies: [
         CoreEvent('pair_pin_shown', data: {'pin': '054 461', 'expires': _expires, 'address': '192.168.1.20:18887', 'instance': 'medXfer-7810'}),
@@ -442,7 +442,7 @@ void main() {
   });
 
   testWidgets('the camera reads a link: paired by it', (tester) async {
-    const link = 'medxfer://v1/pair?fp=AAAA&a=192.168.1.30&p=18887&s=x&exp=1900000000';
+    const link = 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.1.30&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000';
     final core = _core()..on('pair_uri', (_) => const FakeAnswer());
     await _app(tester, core, scanner: const _Scanner(link));
     await tester.tap(find.byTooltip('Scanner un QR pour rejoindre'));
@@ -452,7 +452,7 @@ void main() {
   });
 
   testWidgets('#218: Wi-Fi off after the scan: said, the panel opened, then the same link joined', (tester) async {
-    const link = 'medxfer://v1/pair?fp=AAAA&a=10.46.56.232&p=18887&s=x&exp=1900000000&ws=AndroidShare_1732&wp=vvrtsy&wt=2';
+    const link = 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=AndroidShare_1732&wp=vvrtsy&wt=2';
     final core = _core()
       ..on('pair_uri', (_) => const FakeAnswer())
       ..on('set_network_info', (_) => const FakeAnswer());
@@ -472,7 +472,7 @@ void main() {
   });
 
   testWidgets('a desktop pastes a link that names a network: told to join it first', (tester) async {
-    const link = 'medxfer://v1/pair?fp=AAAA&a=10.46.56.232&p=18887&s=x&exp=1900000000&ws=AndroidShare_1732&wp=vvrtsy&wt=2';
+    const link = 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=10.46.56.232&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000&ws=AndroidShare_1732&wp=vvrtsy&wt=2';
     final core = _core()..on('pair_uri', (_) => const FakeAnswer());
     // The link dialog reads the clipboard first: empty here.
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async => call.method == 'Clipboard.getData' ? {'text': ''} : null);

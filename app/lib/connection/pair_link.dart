@@ -4,6 +4,8 @@
 /// ignores the others; ws, wp, wt and wb are the application's.
 library;
 
+import 'dart:io' show InternetAddress, InternetAddressType;
+
 import '../platform/hotspot.dart' show WifiBand;
 
 /// The access point a link names: its name, passphrase, security (SoftApConfiguration:
@@ -48,4 +50,25 @@ class PairLink {
 
   final String uri;
   final LinkNetwork? network;
+
+  static final _fingerprint = RegExp(r'^[A-Z2-7]{52}$');
+  static final _secret = RegExp(r'^[A-Za-z0-9_-]{22}$');
+
+  /// Whether the core takes its own fields at [now] (pkg/pairing.Parse): a key fingerprint, an
+  /// IPv4 address, a port, a 16-byte secret, an expiry to come. A network is joined only for a
+  /// link the core then pairs with (#381, M-22).
+  bool usableAt(DateTime now) {
+    final q = Uri.tryParse(uri)?.queryParameters ?? const <String, String>{};
+    final fp = (q['fp'] ?? '').replaceAll(RegExp(r'[-: \t]'), '').toUpperCase();
+    final address = InternetAddress.tryParse(q['a'] ?? '');
+    final port = int.tryParse(q['p'] ?? '') ?? 0;
+    final expires = int.tryParse(q['exp'] ?? '');
+    return _fingerprint.hasMatch(fp) &&
+        address?.type == InternetAddressType.IPv4 &&
+        port >= 1 &&
+        port <= 65535 &&
+        _secret.hasMatch(q['s'] ?? '') &&
+        expires != null &&
+        now.millisecondsSinceEpoch ~/ 1000 < expires;
+  }
 }

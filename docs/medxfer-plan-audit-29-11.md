@@ -71,7 +71,7 @@ Tranchées par le développeur le 29 novembre 2026.
 | **CR-17** Points de l'audit #156 dans `pkg/pake` ; suite absente du `CI` sur TLS | ↪ #283 (3d, 3g) | G4-3 |
 | **CR-14** `K_pad` tiré de la clé privée ECDSA (question 10 du dossier) | ✅ tiré du secret local (décision A4, #394) | G4-3 |
 | **Question 14 du dossier** Mot de passe du réseau créé, tiré à neuf | ✅ : `drawNetwork`, 12 caractères sur 32, soit 60 bits, `Random.secure()`, à chaque démarrage (`app/lib/platform/hotspot.dart:319-327`) | G4-3 |
-| **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter. Les trois défauts du masqueur sont reproduits et corrigés (lot X) ; aucun journal du cœur ni de l'application ne cite aujourd'hui ces secrets en clair : la fuite elle-même est préventive. Les journaux Flutter vont en F2 | ✅ reproduit (lot X) | X |
+| **CR-13 / M-6** Masquage des secrets : `s=` du QR, `passphrase`, éviction à 256 ; journaux Flutter. Les trois défauts du masqueur sont reproduits et corrigés (lot X) ; aucun journal du cœur ni de l'application ne cite aujourd'hui ces secrets en clair : la fuite elle-même est préventive. Les journaux Flutter vont en F2 : l'alias d'un appareil de confiance n'y est plus écrit (reproduit, lot F2) | ✅ reproduit (lot X) | X |
 | **CR-15** Web Share en TLS 1.2 sans liste de suites ; reproduit : un client CBC seul était servi (lot W) | ✅ | W |
 | **CR-18 / M-14** Découverte : un nom d'instance usurpé éclipse un appareil de confiance. Reproduit, comme la table des balises sans borne et une sonde par balise entendue ; chaque adresse d'un même réseau est maintenant une entrée (décision du 30 novembre). Dans la bibliothèque mDNS, la table des noms reçus pendant une recherche reste sans borne : risque accepté et signalé en amont (décision du 1er décembre, #404) | ✅ reproduit (lot D) | D |
 
@@ -91,7 +91,7 @@ Tous sont 🔎, sauf les trois qui suivent, confirmés à la lecture :
 | M-16 : BLE natif | V (Windows), N2 (Android) |
 | M-17 : service de premier plan | N1 |
 | M-18 à M-20 : Android et Linux, divers | N2 |
-| M-21 à M-25 : Flutter (DHCP, `pair_link`, `ffi_core`, processus, lecteurs) ; M-23 va en F1 avec H-13, même fichier | F1, F2 |
+| M-21 à M-25 : Flutter (DHCP, `pair_link`, `ffi_core`, processus, lecteurs) ; M-23 va en F1 avec H-13, même fichier. ✏️ Lot F2, première PR : M-21 reproduit (un refus gardait l'adresse, un RELEASE ou une demande à un autre serveur libérait l'adresse d'un autre, aucun bail n'expirait) ; l'erreur de socket, non reproduite. M-22 reproduit : un lien expiré faisait rejoindre son réseau, gardé après l'échec de l'appairage ; le BLE restait en pause pour de bon, une réponse refusée par la radio échappait, l'étape restait à `connecting` | F1, F2 |
 | M-26 : scripts (`check-prod-binary.sh` sans `libmedxfer`, `test-fresh-linux.sh`, paquets). ✏️ Reproduits et corrigés (lot C) : le paquet Linux de la CI donnait ses fichiers à l'utilisateur 1001 ; un import interdit dans `libmedxfer` passait le contrôle ; un nom d'archive était exécuté dans le conteneur ; le mot de passe de la clé Android passait en argument | C |
 | D-1 : test Flutter instable sous charge (`ble_link_test.dart:516`) | F1 : le reproduire ; s'il l'est, issue `test-instable` (règle 6) |
 | D-2 : deux alertes `staticcheck`. ✏️ Elles sont déjà listées dans la PR #359, et le code mort de #314 attend le jalon de dette | ↪ |
@@ -121,7 +121,7 @@ Une issue par lot, de #368 à #381. Chaque lot commence par les tests qui échou
 | 2 | **C — CI et scripts** (#375) | Claude | H-21, M-26 | — |
 | 2 | **V — Windows C++** (#379) | Gemini | H-20, M-16 | — |
 | 2 | **N2 — Android : stabilité** (#380) | Gemini | H-18, H-19, M-16, M-18 à M-20 | — |
-| 3 | **F2 — Application : connexion** (#381) | Gemini | M-21, M-22, M-24, M-25 | — |
+| 3 | **F2 — Application : connexion** (#381) | Claude (repris le 3 décembre) | M-21, M-22, M-24, M-25 | — |
 
 **Les fichiers de deux lots ouverts en même temps restent disjoints.** Les lots O et T touchent tous deux `pkg/transfer` : T attend la fusion de O.
 

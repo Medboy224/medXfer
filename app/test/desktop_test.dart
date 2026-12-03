@@ -552,7 +552,7 @@ void main() {
     final core = _core()
       ..on('set_network_info', (_) => const FakeAnswer())
       ..on('pair_show', (_) => const FakeAnswer(replies: [
-            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=AAAA&a=192.168.137.1&p=18887&s=x&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
+            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.137.1&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
           ]))
       ..on('pair_pin_show', (_) => const FakeAnswer(replies: [
             CoreEvent('pair_pin_shown', data: {'pin': '054 461', 'expires': 1900000000, 'address': '192.168.137.1:18887', 'instance': 'medXfer-7810'}),
@@ -601,7 +601,7 @@ void main() {
     final core = _core()
       ..on('set_network_info', (_) => const FakeAnswer())
       ..on('pair_show', (_) => const FakeAnswer(replies: [
-            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=AAAA&a=192.168.137.1&p=18887&s=x&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
+            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.137.1&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
           ]))
       ..on('pair_pin_show', (_) => const FakeAnswer(replies: [
             CoreEvent('pair_pin_shown', data: {'pin': '054 461', 'expires': 1900000000, 'address': '192.168.137.1:18887', 'instance': 'medXfer-7810'}),
@@ -628,7 +628,7 @@ void main() {
     final core = _core()
       ..on('set_network_info', (_) => const FakeAnswer())
       ..on('pair_show', (_) => const FakeAnswer(replies: [
-            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=AAAA&a=169.254.121.148&p=18887&s=x&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
+            CoreEvent('pair_show', data: {'uri': 'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=169.254.121.148&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=1900000000', 'expires': 1900000000, 'instance': 'medXfer-7810'}),
           ]))
       ..on('pair_pin_show', (_) => const FakeAnswer(replies: [
             CoreEvent('pair_pin_shown', data: {'pin': '054 461', 'expires': 1900000000, 'address': '169.254.121.148:18887', 'instance': 'medXfer-7810'}),
