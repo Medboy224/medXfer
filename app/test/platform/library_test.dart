@@ -17,6 +17,7 @@ void main() {
           ? [
               {'name': 'Camera', 'count': 12, 'cover': 7},
               {'name': 'WhatsApp Video', 'count': 1, 'cover': 3},
+              {'name': 'WhatsApp Business Video', 'key': '/w/WhatsApp Business Video', 'count': 4, 'cover': -9, 'hidden': true},
             ]
           : <Object?>[];
     });
@@ -30,6 +31,10 @@ void main() {
 
     final albums = await library.albums(MediaKind.video);
     expect((calls.last.method, (calls.last.arguments as Map)['kind']), ('libAlbums', 'video'));
-    expect([for (final a in albums) (a.name, a.count, a.cover)], [('Camera', 12, 7), ('WhatsApp Video', 1, 3)]);
+    expect([for (final a in albums) (a.name, a.key, a.count, a.cover, a.hidden)], [
+      ('Camera', 'Camera', 12, 7, false),
+      ('WhatsApp Video', 'WhatsApp Video', 1, 3, false),
+      ('WhatsApp Business Video', '/w/WhatsApp Business Video', 4, -9, true), // #448: read from the disk, kept by its folder
+    ]);
   });
 }

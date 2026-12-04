@@ -220,6 +220,7 @@
   "albumLabel": "Album: {name}, {count}",
   "albumPhotos": "{count, plural, =1{1 photo} other{{count} photos}}",
   "albumVideos": "{count, plural, =1{1 video} other{{count} videos}}",
+  "albumHidden": "{count} · not in the gallery",
   "appSplit": "In several parts: may not install",
   "mixedNotice": "Send the apps apart from the folders.",
   "desktopTabs": "On a computer, send with \"Send files\" once connected, or drop files on the window.",

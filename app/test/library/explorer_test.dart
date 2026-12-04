@@ -140,6 +140,27 @@ void main() {
     expect(e.order(MediaKind.images).album, '');
     expect(library.orders.last, const MediaOrder());
   });
+
+  test('#448: a hidden album is kept by its folder, beside an album of the same name, until the index holds its photos', () async {
+    const dir = '/storage/emulated/0/WhatsApp Business/Media/WhatsApp Business Images';
+    const camera = MediaAlbum(name: 'Camera', count: 2, cover: 1);
+    final library = _Albums()..list = const [MediaAlbum(name: 'WhatsApp Business Images', key: dir, count: 2, cover: -1, hidden: true), camera];
+    final e = Explorer(library);
+    await e.loadAlbums(MediaKind.images);
+    e.setOrder(MediaKind.images, const MediaOrder(album: dir));
+    await Future<void>.delayed(Duration.zero);
+
+    library.list = [...library.list, const MediaAlbum(name: 'WhatsApp Business Images', count: 1, cover: 5)];
+    await e.refresh();
+    expect(e.albums(MediaKind.images)!.length, 3);
+    expect(e.order(MediaKind.images).album, dir);
+
+    // Shown again by WhatsApp: indexed under its name, no longer read from the disk.
+    library.list = const [MediaAlbum(name: 'WhatsApp Business Images', count: 3, cover: 5), camera];
+    await e.refresh();
+    expect(e.order(MediaKind.images).album, '');
+    expect(library.orders.last, const MediaOrder());
+  });
 }
 
 class _Albums extends NoLibrary {

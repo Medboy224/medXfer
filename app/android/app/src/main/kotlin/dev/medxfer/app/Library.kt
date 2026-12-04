@@ -7,12 +7,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
@@ -143,12 +146,17 @@ class Library(private val activity: Activity) {
      * folder for images and videos, the album for music), duration. Sorted by [sort] (date, name,
      * size) in the order asked; [search], if any, keeps those whose name or album holds it (plan
      * J8, WP-8.1b: over the whole library, not only the pages already shown); [inAlbum], if any,
-     * those of that album only.
+     * those of that album only (an album's key, as [albums] gives it).
      */
     fun media(
         kind: String, offset: Int, limit: Int, sort: String, descending: Boolean, search: String, inAlbum: String,
         done: (List<Map<String, Any?>>?, String?) -> Unit,
     ) = later({
+        // A folder WhatsApp hides (its key is its path): read from the disk.
+        if (inAlbum.startsWith("/")) {
+            val dir = hiddenFolders(kind).firstOrNull { it.path == inAlbum } ?: return@later emptyList<Map<String, Any?>>()
+            return@later withSizes(pageOf(hiddenRows(kind, dir), offset, limit, sort, descending, search), sizes) { sizeOf(kind, it) }
+        }
         val uri = collection(kind)
         val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
         @Suppress("DEPRECATION") // DATA: the path, readable with the access to the media (Android 11+)
@@ -195,23 +203,90 @@ class Library(private val activity: Activity) {
 
     /**
      * The albums of a kind of media (the folders of photos and videos, the albums of music): each
-     * name once, how many media it holds, and the newest one's id for its cover; the album of the
-     * newest media first. Media without an album are left out.
+     * name once, its key for [media] (the name; a hidden folder's path), how many media it holds,
+     * and the newest one's id for its cover; the album of the newest media first. Media without an
+     * album are left out. The folders WhatsApp hides from MediaStore come too, marked hidden.
      */
     fun albums(kind: String, done: (List<Map<String, Any?>>?, String?) -> Unit) = later({
         val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
-        val found = LinkedHashMap<String, LongArray>() // name -> (count, cover's id)
+        val found = LinkedHashMap<String, LongArray>() // name -> (count, cover's id, its date)
         activity.contentResolver.query(
-            collection(kind), arrayOf(MediaStore.MediaColumns._ID, album), null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
+            collection(kind), arrayOf(MediaStore.MediaColumns._ID, album, MediaStore.MediaColumns.DATE_MODIFIED), null, null,
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
         )?.use { c ->
             while (c.moveToNext()) {
                 val name = c.getString(1)
                 if (name.isNullOrEmpty()) continue
-                found.getOrPut(name) { longArrayOf(0, c.getLong(0)) }[0]++
+                found.getOrPut(name) { longArrayOf(0, c.getLong(0), c.getLong(2)) }[0]++
             }
         }
-        found.map { (name, v) -> mapOf("name" to name, "count" to v[0].toInt(), "cover" to v[1]) }
+        val shown = found.map { (name, v) -> mapOf<String, Any?>("name" to name, "key" to name, "count" to v[0].toInt(), "cover" to v[1], "date" to v[2]) }
+        val hidden = hiddenFolders(kind).mapNotNull { dir ->
+            val rows = hiddenRows(kind, dir)
+            val newest = rows.maxByOrNull { it["modified"] as Long } ?: return@mapNotNull null
+            mapOf<String, Any?>("name" to dir.name, "key" to dir.path, "count" to rows.size, "cover" to newest["id"], "date" to newest["modified"], "hidden" to true)
+        }
+        (shown + hidden).sortedByDescending { it["date"] as Long }
     }, done)
+
+    /**
+     * The folders of media received on WhatsApp that a .nomedia keeps out of MediaStore (#448),
+     * read with the access to all files; each name once. Never the user's .nomedia changed.
+     */
+    private fun hiddenFolders(kind: String): List<File> {
+        if (kind == "audio" || !android.os.Environment.isExternalStorageManager()) return emptyList()
+        val root = android.os.Environment.getExternalStorageDirectory()
+        return whatsappFolders(root, kind).filter { it.isDirectory && hiddenFromMediaStore(it, root) }.distinctBy { it.name }
+    }
+
+    /** A hidden folder's media as [rows] gives the others, each id kept for its thumbnail. */
+    private fun hiddenRows(kind: String, dir: File): List<Map<String, Any?>> = receivedFiles(dir, if (kind == "video") VIDEOS else IMAGES).map { f ->
+        val id = outsideId(f.path)
+        outside[id] = f.path
+        mapOf("id" to id, "name" to f.name, "path" to f.path, "size" to f.length(), "modified" to f.lastModified() / 1000, "album" to dir.name, "duration" to 0L, "width" to 0, "height" to 0)
+    }
+
+    /**
+     * A file's width and height as shown, and duration in ms, from its header (a photo's EXIF
+     * orientation, a video's rotation); null if unreadable.
+     */
+    private fun sizeOf(kind: String, path: String): LongArray? = try {
+        if (kind == "video") {
+            MediaMetadataRetriever().use { r ->
+                r.setDataSource(path)
+                fun read(key: Int) = r.extractMetadata(key)?.toLongOrNull() ?: 0L
+                val w = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val h = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                val turned = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 == 90L
+                if (w <= 0 || h <= 0) null else longArrayOf(if (turned) h else w, if (turned) w else h, read(MediaMetadataRetriever.METADATA_KEY_DURATION))
+            }
+        } else {
+            // A JPEG's EXIF reading gives its size too (from its frame header): one read of the
+            // file. Another kind's size from its own header, read apart.
+            val exif = try {
+                ExifInterface(path)
+            } catch (e: Exception) {
+                null
+            }
+            var w = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) ?: 0
+            var h = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0) ?: 0
+            if (w <= 0 || h <= 0) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                w = bounds.outWidth
+                h = bounds.outHeight
+            }
+            if (w <= 0 || h <= 0) {
+                null
+            } else {
+                val turn = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) ?: ExifInterface.ORIENTATION_NORMAL
+                val (sw, sh) = shownSize(w, h, turn)
+                longArrayOf(sw.toLong(), sh.toLong(), 0)
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
 
     /**
      * The media of [kind] at these [paths], as [media] gives them: the queue of a folder of the
@@ -279,6 +354,8 @@ class Library(private val activity: Activity) {
     /** A media's thumbnail as JPEG, decoded at the size shown (UI-1). */
     fun thumbnail(kind: String, id: Long, size: Int, done: (ByteArray?, String?) -> Unit) = laterOn(thumbWorker, {
         withDemand {
+            // Outside MediaStore (a folder WhatsApp hides): from the file itself.
+            if (id < 0) return@withDemand outside[id]?.let { mediaFileThumb(File(it), size) }
             val uri = ContentUris.withAppendedId(collection(kind), id)
             keptThumbnail(uri, size) ?: jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null))
         }
@@ -316,6 +393,8 @@ class Library(private val activity: Activity) {
      * its name).
      */
     fun sharpThumbnail(kind: String, id: Long, height: Int, width: Int, modified: Long, keptOnly: Boolean, done: (ByteArray?, String?) -> Unit) = laterOn(if (keptOnly) thumbWorker else worker, {
+        // Outside MediaStore: none; the tile keeps its thumbnail, decoded from the file at its size.
+        if (id < 0) return@laterOn null
         withDemand {
             val file = sharpFile(kind, id, modified, height, width)
             if (file.isFile) {
@@ -521,8 +600,7 @@ class Library(private val activity: Activity) {
         withDemand {
             val f = File(path)
             when (f.extension.lowercase()) {
-                in IMAGES -> jpeg(ThumbnailUtils.createImageThumbnail(f, Size(size, size), null))
-                in VIDEOS -> jpeg(ThumbnailUtils.createVideoThumbnail(f, Size(size, size), null))
+                in IMAGES, in VIDEOS -> mediaFileThumb(f, size)
                 "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                     PdfRenderer(fd).use { pdf ->
                         if (pdf.pageCount <= 0) return@later null
@@ -552,6 +630,13 @@ class Library(private val activity: Activity) {
             }
         }
     }, done)
+
+    /** An image's or a video's thumbnail from its file, [size] px at most each way. */
+    private fun mediaFileThumb(f: File, size: Int): ByteArray? = when (f.extension.lowercase()) {
+        in IMAGES -> jpeg(ThumbnailUtils.createImageThumbnail(f, Size(size, size), null))
+        in VIDEOS -> jpeg(ThumbnailUtils.createVideoThumbnail(f, Size(size, size), null))
+        else -> null
+    }
 
     /** A folder's size, all its files (walked on a worker thread). */
     fun dirSize(path: String, done: (Long?, String?) -> Unit) = later({
@@ -643,6 +728,12 @@ class Library(private val activity: Activity) {
     companion object {
         /** The sharp thumbnails kept on the disk: some 2,000 photos at a mosaic row's height. */
         const val sharpMaxBytes = 300L * 1024 * 1024
+
+        /** The paths of the media outside MediaStore given to Dart, by their id ([outsideId]). */
+        private val outside = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+        /** Their sizes and durations as read ([sizeOf]), by path and date ([withSizes]). */
+        private val sizes = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
 
         private val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif")
         private val VIDEOS = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v", "ts", "wmv")
