@@ -54,11 +54,15 @@ class Explorer extends ChangeNotifier {
   /// November 2026).
   static const cacheSize = 2000;
   static const cacheBytes = 64 << 20;
+  static const sharpCacheSize = 300;
+  static const sharpCacheBytes = 24 << 20;
   int _bytes = 0;
+  int _sharpBytes = 0;
 
   /// Images loading at once. The rest wait, the last asked first: after a fling, the tiles on
-  /// screen come before those scrolled past, which are dropped once gone ([forget]).
-  static const parallel = 6;
+  /// screen come before those scrolled past, which are dropped once gone ([forget]). Keeping
+  /// [parallel] above [parallelLow] leaves room for urgent tiles when low-priority loads fill theirs.
+  static const parallel = 16;
 
   /// Sharp images ([image] with low) loading at once, and only while no other waits: made, they
   /// take up to 0.15 s each (kept, a few ms); the platform has 6 threads for all.
@@ -73,6 +77,7 @@ class Explorer extends ChangeNotifier {
   String? _dirError;
 
   final _images = <String, Uint8List>{}; // ordered: the most recent last
+  final _sharpImages = <String, Uint8List>{}; // separate LRU so heavy sharp entries never evict base thumbs
   final _pending = <String, Future<Uint8List?>>{};
   final _waiting = <_Load>[];
   final _waitingLow = <_Load>[];
@@ -284,10 +289,13 @@ class Explorer extends ChangeNotifier {
     return d.substring(0, d.lastIndexOf('/'));
   }
 
+  static bool _isSharp(String key) => key.endsWith('@sharp');
+
   /// A thumbnail or an icon already in the cache, made the most recent; null otherwise.
   Uint8List? cached(String key) {
-    final hit = _images.remove(key);
-    if (hit != null) _images[key] = hit;
+    final map = _isSharp(key) ? _sharpImages : _images;
+    final hit = map.remove(key);
+    if (hit != null) map[key] = hit;
     return hit;
   }
 
@@ -297,7 +305,22 @@ class Explorer extends ChangeNotifier {
     final hit = cached(key);
     if (hit != null) return SynchronousFuture(hit);
     final pending = _pending[key];
-    if (pending != null) return pending;
+    if (pending != null) {
+      if (!low) {
+        // Promote queued prefetch work so a newly visible tile jumps ahead of background strip loads.
+        final lowIndex = _waitingLow.indexWhere((j) => j.key == key);
+        if (lowIndex >= 0) {
+          _waiting.add(_waitingLow.removeAt(lowIndex));
+          _pump();
+        } else {
+          final index = _waiting.indexWhere((j) => j.key == key);
+          if (index >= 0 && index < _waiting.length - 1) {
+            _waiting.add(_waiting.removeAt(index));
+          }
+        }
+      }
+      return pending;
+    }
     final job = _Load(key, load);
     (low ? _waitingLow : _waiting).add(job);
     _pending[key] = job.done.future;
@@ -319,20 +342,31 @@ class Explorer extends ChangeNotifier {
   void _pump() {
     while (_running < parallel && (_waiting.isNotEmpty || (_runningLow < parallelLow && _waitingLow.isNotEmpty))) {
       final low = _waiting.isEmpty;
-      final job = (low ? _waitingLow : _waiting).removeLast(); // the last asked: on screen now
+      final job = low ? _waitingLow.removeAt(0) : _waiting.removeLast(); // urgent: LIFO; prefetch: nearest-first FIFO
       _running++;
       if (low) _runningLow++;
       job
           .load()
           .then((bytes) {
             if (bytes != null) {
-              final old = _images.remove(job.key);
-              if (old != null) _bytes -= old.length;
-              _images[job.key] = bytes;
-              _bytes += bytes.length;
-              while (_images.length > cacheSize || (_bytes > cacheBytes && _images.length > 1)) {
-                final first = _images.keys.first;
-                _bytes -= _images.remove(first)!.length;
+              if (_isSharp(job.key)) {
+                final old = _sharpImages.remove(job.key);
+                if (old != null) _sharpBytes -= old.length;
+                _sharpImages[job.key] = bytes;
+                _sharpBytes += bytes.length;
+                while (_sharpImages.length > sharpCacheSize || (_sharpBytes > sharpCacheBytes && _sharpImages.length > 1)) {
+                  final first = _sharpImages.keys.first;
+                  _sharpBytes -= _sharpImages.remove(first)!.length;
+                }
+              } else {
+                final old = _images.remove(job.key);
+                if (old != null) _bytes -= old.length;
+                _images[job.key] = bytes;
+                _bytes += bytes.length;
+                while (_images.length > cacheSize || (_bytes > cacheBytes && _images.length > 1)) {
+                  final first = _images.keys.first;
+                  _bytes -= _images.remove(first)!.length;
+                }
               }
             }
             return bytes;

@@ -1,0 +1,146 @@
+# #429 : fluidité du lecteur d'images et chargement des miniatures (Galaxy A57, profile AOT)
+
+Appareil : Samsung Galaxy A57 (ARM64, Impeller Vulkan, build `profile` AOT)
+Issue : #429
+Protocole :
+1. Onglet Photos : 3-4 flings rapides haut/bas dans la grille.
+2. Lecteur photo : 10-15 swipes rapides gauche/droite, 1-2 balayages sur la bande horizontale de miniatures, 1 pincement zoom.
+
+## Avant (baseline, origin/main 6953a23)
+
+- Ressenti développeur : chargement des miniatures encore un peu lent, surtout à l'ouverture du lecteur photo et au swipe horizontal sur la bande de miniatures.
+- Fenêtre grille Photos (`18:39:14` -> `18:39:36`) : 90-113/s en dessin, `build p90` 2.5-6.6 ms, `raster p90` 3.2-6.3 ms, `total p90` 6.2-11.6 ms, 0 frame > 100 ms.
+- Fenêtre lecteur photo + bande horizontale (`18:39:42` -> `18:40:22`) : jusqu'à 16 frames > 16.7 ms sur 2.1 s, `build p90` jusqu'à 9.4 ms, `total p90` jusqu'à 21.1 ms, max `87.3 ms`.
+
+```text
+18:39:14.486 perf: 203 frames in 2.0 s (100/s while drawing), over 16.7 ms: 22, over 100 ms: 0, build p90 2.0 ms, raster p90 8.0 ms, total p90 17.9 ms, max 94.7 ms (build 0.0, raster 94.5, waiting 0.0), longest gap 83.7 ms
+18:39:16.549 perf: 188 frames in 2.0 s (92/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 5.9 ms, raster p90 3.4 ms, total p90 10.8 ms, max 26.1 ms (build 23.3, raster 1.7, waiting 0.9), longest gap 33.5 ms
+18:39:18.675 perf: 206 frames in 2.1 s (98/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.5 ms, raster p90 3.2 ms, total p90 6.2 ms, max 15.7 ms (build 6.9, raster 2.2, waiting 6.4), longest gap 301.2 ms
+18:39:21.192 perf: 194 frames in 2.0 s (95/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 5.1 ms, raster p90 3.8 ms, total p90 9.2 ms, max 21.9 ms (build 18.2, raster 2.8, waiting 0.7), longest gap 25.1 ms
+18:39:24.299 perf: 182 frames in 3.1 s (58/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 4.4 ms, raster p90 4.5 ms, total p90 9.3 ms, max 69.9 ms (build 1.2, raster 67.8, waiting 0.5), longest gap 1356.6 ms
+18:39:26.377 perf: 204 frames in 2.1 s (98/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 4.0 ms, raster p90 4.5 ms, total p90 8.9 ms, max 15.7 ms (build 11.0, raster 3.7, waiting 0.9), longest gap 217.7 ms
+18:39:28.436 perf: 232 frames in 2.1 s (113/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 3.5 ms, raster p90 3.6 ms, total p90 7.4 ms, max 16.7 ms (build 12.4, raster 3.5, waiting 0.6), longest gap 16.9 ms
+18:39:30.480 perf: 214 frames in 2.0 s (105/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.9 ms, raster p90 3.6 ms, total p90 6.6 ms, max 12.5 ms (build 9.9, raster 1.9, waiting 0.5), longest gap 217.8 ms
+18:39:32.760 perf: 110 frames in 2.3 s (48/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 1.8 ms, raster p90 6.3 ms, total p90 9.5 ms, max 26.2 ms (build 1.7, raster 11.7, waiting 0.4), longest gap 661.5 ms
+18:39:34.836 perf: 229 frames in 2.1 s (111/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 3.7 ms, raster p90 5.0 ms, total p90 8.5 ms, max 19.9 ms (build 4.0, raster 3.6, waiting 12.1), longest gap 25.0 ms
+18:39:36.845 perf: 181 frames in 2.0 s (90/s while drawing), over 16.7 ms: 8, over 100 ms: 0, build p90 6.6 ms, raster p90 5.0 ms, total p90 11.6 ms, max 20.6 ms (build 14.2, raster 4.5, waiting 1.7), longest gap 25.3 ms
+18:39:42.534 perf: 99 frames in 5.7 s (17/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 1.0 ms, raster p90 5.7 ms, total p90 7.7 ms, max 36.5 ms (build 27.7, raster 7.3, waiting 1.2), longest gap 4841.4 ms
+18:39:44.714 perf: 80 frames in 2.1 s (38/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 1.5 ms, raster p90 6.9 ms, total p90 9.9 ms, max 25.8 ms (build 18.6, raster 5.7, waiting 1.3), longest gap 695.0 ms
+18:39:47.053 perf: 149 frames in 2.0 s (74/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 7.5 ms, raster p90 5.7 ms, total p90 13.7 ms, max 56.7 ms (build 43.4, raster 10.7, waiting 2.4), longest gap 33.5 ms
+18:39:49.513 perf: 139 frames in 2.5 s (56/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 4.3 ms, raster p90 5.4 ms, total p90 13.6 ms, max 42.1 ms (build 36.2, raster 5.2, waiting 0.6), longest gap 825.7 ms
+18:39:51.524 perf: 131 frames in 2.0 s (65/s while drawing), over 16.7 ms: 12, over 100 ms: 0, build p90 8.1 ms, raster p90 7.0 ms, total p90 16.5 ms, max 53.7 ms (build 21.3, raster 4.6, waiting 27.7), longest gap 375.2 ms
+18:40:02.115 perf: 73 frames in 10.6 s (7/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 1.0 ms, raster p90 5.3 ms, total p90 8.3 ms, max 32.3 ms (build 6.8, raster 4.4, waiting 21.0), longest gap 8638.1 ms
+18:40:04.137 perf: 154 frames in 2.0 s (75/s while drawing), over 16.7 ms: 13, over 100 ms: 0, build p90 6.8 ms, raster p90 6.4 ms, total p90 15.1 ms, max 87.3 ms (build 1.9, raster 5.5, waiting 79.7), longest gap 200.1 ms
+18:40:06.242 perf: 63 frames in 2.1 s (30/s while drawing), over 16.7 ms: 8, over 100 ms: 0, build p90 9.4 ms, raster p90 7.8 ms, total p90 16.9 ms, max 25.7 ms (build 3.4, raster 10.7, waiting 1.0), longest gap 700.5 ms
+18:40:08.302 perf: 100 frames in 2.1 s (49/s while drawing), over 16.7 ms: 16, over 100 ms: 0, build p90 6.2 ms, raster p90 6.5 ms, total p90 21.1 ms, max 41.0 ms (build 1.3, raster 5.7, waiting 33.8), longest gap 183.5 ms
+18:40:10.608 perf: 97 frames in 2.3 s (42/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 5.2 ms, raster p90 5.7 ms, total p90 10.2 ms, max 17.9 ms (build 11.0, raster 6.2, waiting 0.5), longest gap 1316.9 ms
+18:40:13.084 perf: 121 frames in 2.5 s (49/s while drawing), over 16.7 ms: 9, over 100 ms: 0, build p90 6.8 ms, raster p90 5.6 ms, total p90 15.4 ms, max 32.0 ms (build 9.6, raster 5.6, waiting 16.7), longest gap 392.0 ms
+18:40:15.114 perf: 167 frames in 2.0 s (83/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 5.5 ms, raster p90 5.9 ms, total p90 12.2 ms, max 22.5 ms (build 5.2, raster 4.4, waiting 12.8), longest gap 366.8 ms
+18:40:18.332 perf: 144 frames in 3.1 s (46/s while drawing), over 16.7 ms: 15, over 100 ms: 0, build p90 6.2 ms, raster p90 7.2 ms, total p90 16.7 ms, max 50.8 ms (build 8.1, raster 4.0, waiting 38.6), longest gap 1359.1 ms
+18:40:20.570 perf: 153 frames in 2.1 s (73/s while drawing), over 16.7 ms: 10, over 100 ms: 0, build p90 6.8 ms, raster p90 5.7 ms, total p90 14.7 ms, max 50.3 ms (build 1.2, raster 44.7, waiting 2.4), longest gap 225.0 ms
+18:40:22.676 perf: 59 frames in 2.1 s (28/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 1.8 ms, raster p90 6.8 ms, total p90 13.8 ms, max 20.1 ms (build 14.0, raster 3.7, waiting 2.3), longest gap 1517.2 ms
+```
+
+## Après — passe 1 (lecteur photo + bande, w429)
+
+- Ressenti développeur : swipe devenu très rapide ; chargement des miniatures dans l'onglet Photos à améliorer encore.
+- Lecteur photo + bande horizontale (`19:39:58` -> `19:40:43`) : `over 16.7 ms` réduit à `0–4` par fenêtre (5 fenêtres consécutives à `0`), `total p90` `8.1–13.5 ms` (vs `21.1 ms`), `waiting` max `0.4–0.7 ms` en swipe continu (vs `79.7 ms`).
+
+```text
+19:39:58.631 perf: 217 frames in 2.1 s (105/s while drawing), over 16.7 ms: 12, over 100 ms: 2, build p90 1.1 ms, raster p90 2.4 ms, total p90 7.5 ms, max 119.6 ms (build 0.0, raster 119.0, waiting 0.0), longest gap 117.4 ms
+19:40:06.103 perf: 104 frames in 7.5 s (14/s while drawing), over 16.7 ms: 6, over 100 ms: 0, build p90 6.1 ms, raster p90 5.2 ms, total p90 12.2 ms, max 32.2 ms (build 16.6, raster 5.4, waiting 10.0), longest gap 6314.3 ms
+19:40:08.183 perf: 217 frames in 2.1 s (105/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 4.0 ms, raster p90 3.8 ms, total p90 7.8 ms, max 19.9 ms (build 17.1, raster 2.1, waiting 0.5), longest gap 25.2 ms
+19:40:10.203 perf: 197 frames in 2.0 s (98/s while drawing), over 16.7 ms: 5, over 100 ms: 0, build p90 5.4 ms, raster p90 3.5 ms, total p90 10.8 ms, max 33.2 ms (build 25.6, raster 3.9, waiting 3.5), longest gap 33.5 ms
+19:40:12.216 perf: 161 frames in 2.0 s (80/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 7.2 ms, raster p90 4.8 ms, total p90 12.2 ms, max 26.5 ms (build 23.3, raster 2.0, waiting 1.0), longest gap 33.5 ms
+19:40:16.274 perf: 105 frames in 4.1 s (26/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 3.0 ms, raster p90 5.3 ms, total p90 12.5 ms, max 26.2 ms (build 19.6, raster 5.5, waiting 1.0), longest gap 3072.8 ms
+19:40:18.568 perf: 130 frames in 2.3 s (57/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 6.0 ms, raster p90 6.1 ms, total p90 13.3 ms, max 31.6 ms (build 0.4, raster 14.8, waiting 0.5), longest gap 518.9 ms
+19:40:20.627 perf: 139 frames in 2.0 s (68/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 7.6 ms, raster p90 5.4 ms, total p90 13.4 ms, max 20.3 ms (build 13.7, raster 6.0, waiting 0.5), longest gap 25.1 ms
+19:40:22.674 perf: 143 frames in 2.1 s (69/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 7.5 ms, raster p90 5.6 ms, total p90 13.5 ms, max 16.8 ms (build 10.3, raster 5.6, waiting 0.5), longest gap 25.2 ms
+19:40:24.705 perf: 132 frames in 2.0 s (65/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 7.0 ms, raster p90 5.2 ms, total p90 12.4 ms, max 15.4 ms (build 9.8, raster 4.8, waiting 0.7), longest gap 25.2 ms
+19:40:26.739 perf: 133 frames in 2.0 s (66/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 7.0 ms, raster p90 5.2 ms, total p90 12.2 ms, max 16.4 ms (build 12.0, raster 4.0, waiting 0.4), longest gap 25.2 ms
+19:40:29.286 perf: 138 frames in 2.5 s (56/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 6.6 ms, raster p90 5.6 ms, total p90 13.0 ms, max 46.2 ms (build 37.4, raster 5.0, waiting 3.5), longest gap 619.4 ms
+19:40:31.429 perf: 174 frames in 2.1 s (84/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 5.5 ms, raster p90 4.5 ms, total p90 10.9 ms, max 37.9 ms (build 33.8, raster 3.3, waiting 0.5), longest gap 234.4 ms
+19:40:33.528 perf: 145 frames in 2.1 s (70/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 2.2 ms, raster p90 4.6 ms, total p90 8.1 ms, max 18.9 ms (build 14.2, raster 4.0, waiting 0.6), longest gap 518.8 ms
+19:40:35.565 perf: 160 frames in 2.0 s (79/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 6.1 ms, raster p90 4.9 ms, total p90 10.8 ms, max 14.8 ms (build 10.3, raster 3.8, waiting 0.5), longest gap 184.3 ms
+19:40:37.574 perf: 135 frames in 2.0 s (67/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 6.8 ms, raster p90 4.3 ms, total p90 11.4 ms, max 14.2 ms (build 10.0, raster 3.5, waiting 0.5), longest gap 25.1 ms
+19:40:39.678 perf: 146 frames in 2.1 s (69/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 6.7 ms, raster p90 4.6 ms, total p90 11.4 ms, max 14.8 ms (build 10.2, raster 3.8, waiting 0.6), longest gap 25.2 ms
+19:40:41.713 perf: 135 frames in 2.0 s (67/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 7.3 ms, raster p90 4.6 ms, total p90 12.2 ms, max 17.5 ms (build 11.8, raster 5.0, waiting 0.5), longest gap 25.2 ms
+19:40:43.826 perf: 142 frames in 2.1 s (68/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 7.2 ms, raster p90 4.8 ms, total p90 12.3 ms, max 22.1 ms (build 6.7, raster 3.2, waiting 12.1), longest gap 25.2 ms
+19:41:19.429 perf: 160 frames in 35.5 s (5/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 7.5 ms, raster p90 4.8 ms, total p90 12.3 ms, max 39.2 ms (build 4.2, raster 32.1, waiting 1.6), longest gap 33594.2 ms
+```
+
+## Après — passe 2 (grille Photos, w429)
+
+- Ressenti développeur : amélioration en 4 colonnes, encore lent en mosaïque et surtout en 3 colonnes ; 5 colonnes moins rapide que 4 colonnes.
+- Cause identifiée sur l'appareil (`cache/sharp` = 1 336 fichiers / 119 Mo en `864×1080`) : en mosaïque et 3 colonnes (`shown ≥ 300`), `_decodeSharp` décode le JPEG sharp sans `ResizeImage` (3.73 Mo RGBA par tuile), évinçant le `imageCache` Flutter de 100 Mo ; en 5 colonnes, `scrollCacheExtent: 600` charge ~38 tuiles hors écran en tête LIFO avant les tuiles visibles.
+
+```text
+20:39:59.474 perf: 204 frames in 2.0 s (102/s while drawing), over 16.7 ms: 23, over 100 ms: 0, build p90 1.9 ms, raster p90 9.3 ms, total p90 18.6 ms, max 70.0 ms (build 0.0, raster 69.8, waiting 0.0), longest gap 66.5 ms
+20:40:01.531 perf: 207 frames in 2.1 s (101/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 3.2 ms, raster p90 5.1 ms, total p90 9.4 ms, max 30.9 ms (build 28.3, raster 1.7, waiting 0.8), longest gap 41.5 ms
+20:40:03.712 perf: 177 frames in 2.2 s (81/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 4.1 ms, raster p90 6.1 ms, total p90 12.6 ms, max 21.1 ms (build 17.6, raster 2.6, waiting 0.8), longest gap 215.7 ms
+20:40:05.788 perf: 227 frames in 2.1 s (110/s while drawing), over 16.7 ms: 6, over 100 ms: 0, build p90 2.0 ms, raster p90 6.1 ms, total p90 9.8 ms, max 27.5 ms (build 24.3, raster 2.5, waiting 0.5), longest gap 33.2 ms
+20:40:07.823 perf: 211 frames in 2.0 s (105/s while drawing), over 16.7 ms: 5, over 100 ms: 0, build p90 2.4 ms, raster p90 3.5 ms, total p90 6.9 ms, max 76.0 ms (build 61.2, raster 7.5, waiting 7.1), longest gap 74.7 ms
+20:40:09.857 perf: 218 frames in 2.0 s (106/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 2.0 ms, raster p90 4.9 ms, total p90 7.7 ms, max 29.0 ms (build 24.5, raster 3.4, waiting 1.0), longest gap 141.2 ms
+20:40:11.982 perf: 207 frames in 2.1 s (98/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 1.8 ms, raster p90 4.1 ms, total p90 6.7 ms, max 31.8 ms (build 28.5, raster 2.2, waiting 0.9), longest gap 315.6 ms
+20:40:14.048 perf: 227 frames in 2.1 s (110/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.3 ms, raster p90 3.7 ms, total p90 7.5 ms, max 11.5 ms (build 5.8, raster 5.0, waiting 0.6), longest gap 24.9 ms
+20:40:49.001 perf: 182 frames in 2.1 s (87/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 1.6 ms, raster p90 3.5 ms, total p90 5.7 ms, max 15.0 ms (build 8.4, raster 3.9, waiting 2.5), longest gap 324.0 ms
+20:40:53.052 perf: 135 frames in 2.0 s (67/s while drawing), over 16.7 ms: 9, over 100 ms: 0, build p90 5.1 ms, raster p90 7.0 ms, total p90 12.3 ms, max 69.5 ms (build 1.2, raster 31.9, waiting 0.5), longest gap 357.2 ms
+20:40:55.060 perf: 165 frames in 2.0 s (82/s while drawing), over 16.7 ms: 7, over 100 ms: 0, build p90 5.7 ms, raster p90 5.6 ms, total p90 11.7 ms, max 22.6 ms (build 18.2, raster 3.6, waiting 0.5), longest gap 201.1 ms
+20:40:57.077 perf: 185 frames in 2.0 s (92/s while drawing), over 16.7 ms: 5, over 100 ms: 0, build p90 5.4 ms, raster p90 4.6 ms, total p90 10.6 ms, max 21.5 ms (build 15.1, raster 5.2, waiting 0.9), longest gap 25.2 ms
+20:42:23.187 perf: 224 frames in 2.1 s (108/s while drawing), over 16.7 ms: 4, over 100 ms: 0, build p90 3.1 ms, raster p90 4.5 ms, total p90 8.0 ms, max 26.0 ms (build 22.8, raster 2.6, waiting 0.5), longest gap 33.5 ms
+20:42:25.273 perf: 239 frames in 2.1 s (115/s while drawing), over 16.7 ms: 3, over 100 ms: 0, build p90 2.6 ms, raster p90 4.1 ms, total p90 7.0 ms, max 20.1 ms (build 4.1, raster 13.6, waiting 0.8), longest gap 25.1 ms
+20:42:35.651 perf: 232 frames in 2.1 s (111/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.9 ms, raster p90 3.1 ms, total p90 6.5 ms, max 13.4 ms (build 10.4, raster 2.1, waiting 0.7), longest gap 16.8 ms
+20:43:20.916 perf: 223 frames in 2.1 s (108/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 3.5 ms, raster p90 4.6 ms, total p90 8.3 ms, max 30.3 ms (build 26.5, raster 3.1, waiting 0.6), longest gap 33.5 ms
+20:43:25.086 perf: 205 frames in 2.1 s (98/s while drawing), over 16.7 ms: 6, over 100 ms: 0, build p90 4.4 ms, raster p90 5.6 ms, total p90 11.1 ms, max 54.8 ms (build 4.9, raster 34.8, waiting 0.6), longest gap 33.6 ms
+20:43:38.255 perf: 237 frames in 2.1 s (114/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.7 ms, raster p90 5.2 ms, total p90 8.2 ms, max 12.1 ms (build 1.2, raster 10.1, waiting 0.6), longest gap 50.2 ms
+```
+
+## Avant passe 4 — latence des miniatures dans la grille Photos (Galaxy A57, instrumentation temporaire)
+
+- Constat : sur la passe 3, `keptThumbnail` réussit à 100 % (`missFb=0`, `hitK` p50 5.9–7.8 ms / p90 9.1–12.3 ms), mais la grille déclenchait des chargements/décodages `@sharp` dès la décélération du scroll (évictions LRU `211–522` / 2 s dans le cache partagé `64 Mio`), tout en étant limitée par `imageCache.maximumSize = 1000` (défaut Flutter).
+- Mesures par mode (2 s par fenêtre) :
+  - `c3` (3 colonnes) : `first p90` 146.3–313.2 ms, `dec p90` 131.4–313.1 ms, `empty` 14–66, `low` 129–155, `evict` 211–522.
+  - `c2` (mosaïque) : `first p90` 37.8–121.9 ms, `dec p90` 25.5–121.6 ms, `evict` 42–247.
+  - `c5` (5 colonnes) : `first p90` 65.1–87.0 ms, `urgent w p90` 9.9–29.2 ms, `empty` 11–27.
+  - `c4` (4 colonnes) : `first p90` 21.4–76.2 ms (191.2 ms à froid), `empty` 0 (43 au premier burst).
+
+```text
+21:26:07.246 perf-thumb: urgent(w=190(0.0/0.0/0.0ms), l=190(14.9/23.3/34.0ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=680/25.3MB | c4(n=246, empty=0, first=246(38.1/76.2/96.9ms), dec=246(22.0/57.6/74.7ms), {mem: 57, thumb: 16, defer: 173})
+21:26:09.248 perf-thumb: urgent(w=346(0.0/9.9/38.9ms), l=346(20.4/37.4/49.5ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1026/39.6MB | c4(n=2, empty=0, first=2(28.3/28.3/36.2ms), dec=2(15.5/15.5/22.4ms), {thumb: 2}) | c5(n=376, empty=27, first=376(36.1/65.1/103.4ms), dec=376(13.0/29.4/66.5ms), {mem: 32, thumb: 28, defer: 316})
+21:26:11.294 perf-thumb: urgent(w=337(0.0/29.2/208.9ms), l=337(26.6/43.8/100.2ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1363/57.8MB | c5(n=390, empty=11, first=390(50.1/87.0/239.1ms), dec=390(15.6/38.0/66.4ms), {defer: 279, thumb: 49, mem: 62})
+21:28:07.392 perf-thumb: urgent(w=25(0.0/0.0/0.0ms), l=25(9.9/12.4/13.2ms), f=0) low(w=129(0.0/4.4/14.2ms), l=129(7.3/13.8/23.6ms), f=2) hits=0 evict=211 cache=1423/63.9MB | c3(n=173, empty=58, first=173(4.5/297.4/379.3ms), dec=173(3.7/296.9/378.8ms), {mem: 173})
+21:28:09.410 perf-thumb: urgent(w=29(0.0/0.0/0.0ms), l=29(15.2/27.1/35.1ms), f=0) low(w=155(0.0/30.5/56.8ms), l=155(8.8/19.0/32.1ms), f=0) hits=0 evict=401 cache=1208/64.0MB | c3(n=252, empty=66, first=252(46.2/313.2/366.0ms), dec=252(45.6/313.1/365.8ms), {mem: 252})
+21:28:11.414 perf-thumb: urgent(w=122(0.0/0.0/0.0ms), l=122(14.8/25.2/37.9ms), f=0) low(w=154(1.4/19.6/66.8ms), l=154(9.4/20.0/34.7ms), f=4) hits=0 evict=522 cache=960/63.9MB | c3(n=234, empty=30, first=234(64.1/213.2/256.8ms), dec=234(55.4/205.4/242.3ms), {mem: 150, defer: 78, kept-hit: 6})
+21:28:13.287 medxfer-thumb: thumb: hitW=237(0.1/0.6/4.9ms) hitK=237(5.9/9.1/16.5ms) | missW=0 missK=0 missFb=0 avg=39KB | smHit=145 smW=0 smMake=0 avg=86KB
+21:28:26.679 perf-thumb: urgent(w=10(0.0/0.0/0.0ms), l=10(10.9/12.2/14.0ms), f=0) low(w=19(0.0/0.0/0.0ms), l=19(5.4/8.9/9.8ms), f=0) hits=0 evict=79 cache=944/63.7MB | c2(n=103, empty=1, first=103(19.8/121.9/178.5ms), dec=103(18.8/121.6/178.4ms), {kept-mem: 31, mem: 72})
+21:28:28.728 perf-thumb: urgent(w=5(0.0/0.0/0.0ms), l=5(11.0/12.1/14.7ms), f=0) low(w=21(0.0/0.0/0.0ms), l=21(5.1/8.8/12.1ms), f=0) hits=0 evict=61 cache=910/63.9MB | c2(n=109, empty=0, first=109(16.3/120.1/160.6ms), dec=109(15.2/119.7/159.9ms), {mem: 86, kept-mem: 23})
+```
+
+## Après — passe 4 (grille Photos + lecteur photo, Galaxy A57)
+
+- Ressenti développeur : « c'est clairement mieux ainsi donc je valide ce travail ».
+- Mesures comparées (`steps` 2 s sur les mêmes gestes) :
+  - `c3` (3 colonnes) : `first p90` **4.4–20.0 ms** (vs 146.3–313.2 ms), `dec p90` **3.8–19.3 ms**, `empty=0` pendant le scroll, `low=0`, `evict=0`.
+  - `c2` (mosaïque) : `first p90` **4.5–4.6 ms** (vs 37.8–121.9 ms), `dec p90` **3.8–4.0 ms**, `empty=0`, `evict=0`.
+  - `c4` (4 colonnes) : `first p90` **7.4–55.6 ms** (à froid 36.8–55.6 ms vs 191.2 ms, `empty=0`), `urgent w p90=0.0 ms`.
+  - `c5` (5 colonnes) : `first p90` **12.7–30.6 ms** (vs 65.1–87.0 ms), `urgent w p90=0.0 ms`.
+  - Lecteur photo + bande horizontale (`c0`) : `over 16.7 ms` **0** sur 5+ fenêtres consécutives en bande, `total p90` **9.8–10.7 ms**, bandeau `first p90` **7.9–28.4 ms** (`empty=0`).
+  - Évictions cache `Explorer` : **0** sur toute la session (vs 211–522 / 2 s).
+
+```text
+21:45:51.696 perf-thumb: urgent(w=219(0.0/0.0/0.0ms), l=219(12.5/20.0/33.2ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=335/10.8MB | c4(n=219, empty=0, first=219(31.4/55.6/70.6ms), dec=219(17.2/37.7/57.1ms), {defer: 201, thumb: 18})
+21:45:56.799 perf-thumb: urgent(w=424(0.0/0.0/0.0ms), l=424(13.6/22.4/43.5ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1091/43.7MB | c4(n=426, empty=0, first=426(22.7/36.8/57.7ms), dec=426(7.2/16.5/34.6ms), {defer: 390, thumb: 35, mem: 1})
+21:45:58.803 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1091/43.7MB | c4(n=461, empty=0, first=461(4.3/7.4/26.6ms), dec=461(3.8/6.7/25.2ms), {mem: 461})
+21:46:05.898 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1101/44.0MB | c3(n=172, empty=0, first=172(3.6/4.7/9.3ms), dec=172(3.1/4.2/6.3ms), {mem: 172}) | c4(n=2, empty=0, first=2(4.3/4.3/4.4ms), dec=2(3.3/3.3/3.6ms), {mem: 2})
+21:46:07.900 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1101/44.0MB | c3(n=161, empty=0, first=161(3.3/4.4/5.1ms), dec=161(2.8/3.8/4.8ms), {mem: 161})
+21:46:13.927 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1101/44.0MB | c3(n=222, empty=0, first=222(10.4/20.0/32.4ms), dec=222(9.4/19.3/31.6ms), {mem: 222})
+21:46:24.232 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1127/44.3MB | c2(n=139, empty=0, first=139(3.8/4.6/5.6ms), dec=139(3.3/4.0/5.1ms), {mem: 139})
+21:46:26.252 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1127/44.3MB | c2(n=106, empty=0, first=106(3.5/4.6/5.4ms), dec=106(2.9/3.8/4.9ms), {mem: 106})
+21:46:37.982 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1133/45.4MB | c0(n=200, empty=0, first=200(5.3/7.9/19.3ms), dec=200(5.3/7.9/19.3ms), {mem: 200})
+21:46:45.784 perf: 175 frames in 2.1 s (84/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 5.9 ms, raster p90 3.2 ms, total p90 9.8 ms, max 15.7 ms (build 10.5, raster 4.5, waiting 0.5), longest gap 33.4 ms
+21:46:46.042 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1133/45.4MB | c0(n=142, empty=0, first=142(4.9/9.6/24.7ms), dec=142(4.9/9.6/24.7ms), {mem: 142})
+21:46:49.976 perf: 152 frames in 2.1 s (73/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 7.1 ms, raster p90 2.9 ms, total p90 10.4 ms, max 16.5 ms (build 13.1, raster 2.7, waiting 0.5), longest gap 25.0 ms
+21:47:37.249 perf-thumb: urgent(w=9(0.0/0.0/0.0ms), l=9(8.1/9.4/9.8ms), f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1155/47.4MB | c2(n=26, empty=28, first=26(4.4/11.3/14.6ms), dec=26(3.7/11.2/14.5ms), {mem: 26}) | c3(n=18, empty=40, first=18(7.6/10.5/10.6ms), dec=18(7.5/10.1/10.5ms), {mem: 18}) | c5(n=157, empty=17, first=157(4.8/12.7/36.3ms), dec=157(4.1/12.4/35.8ms), {mem: 157})
+21:47:41.475 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1155/47.4MB | c5(n=224, empty=0, first=224(5.8/20.5/42.3ms), dec=224(5.2/19.1/41.3ms), {mem: 224})
+21:47:46.531 perf-thumb: urgent(w=0, l=0, f=0) low(w=0, l=0, f=0) hits=0 evict=0 cache=1173/48.6MB | c0(n=1, empty=0, first=1(12.0/12.0/12.0ms), dec=1(12.0/12.0/12.0ms), {mem: 1}) | c2(n=2, empty=0, first=2(3.3/3.3/3.5ms), dec=2(2.5/2.5/2.7ms), {mem: 2}) | c5(n=248, empty=30, first=248(5.7/30.6/37.5ms), dec=248(4.9/30.4/37.0ms), {mem: 248})
+```

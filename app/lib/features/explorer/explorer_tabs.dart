@@ -9,6 +9,7 @@ import 'dart:ui' as ui;
 
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:intl/intl.dart';
@@ -24,9 +25,19 @@ import '../../theme.dart';
 import '../../widgets/format.dart';
 import '../../widgets/v4.dart';
 
+/// Decodes a sharp thumbnail only to what [BoxFit.cover] needs for a tile of [width] × [height] px.
+ImageProvider sharpProvider(Uint8List bytes, {required int width, required int height, double aspect = 0}) {
+  if (width <= 0 || height <= 0) return MemoryImage(bytes);
+  final image = MemoryImage(bytes);
+  if (aspect > 0) {
+    return width / height < aspect ? ResizeImage(image, height: height) : ResizeImage(image, width: width);
+  }
+  return ResizeImage(image, width: math.max(width, height));
+}
+
 /// A thumbnail or an icon from the explorer's cache, decoded at its displayed size.
 class LibraryImage extends StatefulWidget {
-  const LibraryImage({super.key, required this.cacheKey, required this.load, this.fit = BoxFit.cover, this.placeholder, this.decodePx, this.sharp, this.kept});
+  const LibraryImage({super.key, required this.cacheKey, required this.load, this.fit = BoxFit.cover, this.placeholder, this.decodePx, this.sharp, this.kept, this.aspect = 0});
 
   final String cacheKey;
 
@@ -41,6 +52,9 @@ class LibraryImage extends StatefulWidget {
   /// one size for all their numbers of columns, so that a pinch decodes nothing (decoded again
   /// at each grid's size, the tiles of the next grid stuttered the gesture, 18 November 2026).
   final int? decodePx;
+
+  /// Source width/height ratio used to cap sharp thumbnail decoding to the tile's cover axis.
+  final double aspect;
 
   /// A sharper image at the size shown, asked once the tile is settled on screen, shown in place
   /// of the first once it comes: the platform's thumbnails stop short of a large tile (about
@@ -66,11 +80,14 @@ class _LibraryImageState extends State<LibraryImage> {
   late Explorer _explorer;
   ImageProvider? _sharp; // decoded: shown in place of the first image
   String? _sharpKey; // asked, or about to be
+  int _sharpW = 0, _sharpH = 0;
   Timer? _sharpTimer;
   bool _sharpPending = false;
   bool _keptAsked = false; // the sharp image made already asked, no answer yet: the first waits
   ImageStream? _sharpStream;
   ImageStreamListener? _sharpListener;
+  ValueListenable<bool>? _scrolling;
+  VoidCallback? _scrollListener;
   ImageProvider? _first; // the first image as decoded for [_firstBytes] at [_firstPx]
   Uint8List? _firstBytes;
   int _firstPx = 0;
@@ -108,29 +125,126 @@ class _LibraryImageState extends State<LibraryImage> {
       return;
     }
     explorer.image(key, () => widget.load(px)).then((bytes) {
-      if (mounted && _asked == key && bytes != null) setState(() => _bytes = bytes);
+      if (mounted && _asked == key && bytes != null) {
+        _decoded(bytes, px);
+        setState(() => _bytes = bytes);
+      }
     });
+  }
+
+  bool _isScrolling(BuildContext context) {
+    final active = context.getInheritedWidgetOfExactType<_ScrollActivity>()?.scrolling;
+    return (active?.value ?? false) || Scrollable.recommendDeferredLoadingForContext(context);
+  }
+
+  bool _isDecodedInCache(ImageProvider provider) {
+    Object? key;
+    provider.obtainKey(createLocalImageConfiguration(context)).then((k) => key = k);
+    if (key == null) return false;
+    final status = PaintingBinding.instance.imageCache.statusForKey(key!);
+    return status.keepAlive || status.live;
+  }
+
+  void _dropScrollListener() {
+    final listener = _scrollListener;
+    if (listener != null) _scrolling?.removeListener(listener);
+    _scrolling = null;
+    _scrollListener = null;
+  }
+
+  void _waitScrollQuiet(BuildContext context, VoidCallback onQuiet) {
+    final active = context.getInheritedWidgetOfExactType<_ScrollActivity>()?.scrolling;
+    if (active == null || !active.value) {
+      // Defer async (e.g. when jumpTo/ballistic velocity triggers recommendDeferredLoading without active drag).
+      _sharpTimer = Timer(LibraryImage.sharpAfter, onQuiet);
+      return;
+    }
+    _dropScrollListener();
+    void onScrollChanged() {
+      if (!active.value) {
+        _dropScrollListener();
+        onQuiet();
+      }
+    }
+
+    _scrolling = active;
+    _scrollListener = onScrollChanged;
+    active.addListener(onScrollChanged);
+  }
+
+  void _upgradeWhenQuiet(String key) {
+    if (!mounted || _sharpKey != key) return;
+    if (_isScrolling(context)) {
+      _waitScrollQuiet(context, () => _upgradeWhenQuiet(key));
+      return;
+    }
+    final cached = _explorer.cached(key);
+    if (cached != null) {
+      _decodeSharp(key, cached, _sharpW, _sharpH);
+      return;
+    }
+    final kept = widget.kept;
+    if (kept != null) {
+      // Keep already-rendered base thumbnail visible while checking disk sharp cache at rest.
+      _sharpPending = true;
+      _explorer.image(key, kept).then((bytes) {
+        if (_sharpKey != key) return;
+        _sharpPending = false;
+        if (!mounted) return;
+        if (bytes != null) {
+          _decodeSharp(key, bytes, _sharpW, _sharpH);
+        } else {
+          _askSharpLater(key);
+        }
+      });
+      return;
+    }
+    _askSharpLater(key);
+  }
+
+  void _decodeOrDeferSharp(String key, Uint8List cached, int tileW, int tileH, bool scrolling) {
+    final provider = sharpProvider(cached, width: tileW, height: tileH, aspect: widget.aspect);
+    if (!scrolling || _isDecodedInCache(provider)) {
+      _decodeSharp(key, cached, tileW, tileH);
+    } else {
+      _waitScrollQuiet(context, () => _upgradeWhenQuiet(key));
+    }
   }
 
   /// The sharp image of a tile [shown] px wide, from the cache, else asked once the tile has
   /// stayed still on screen for [LibraryImage.sharpAfter]; shown once decoded, so that the first
   /// stays until then, without a frame of placeholder.
-  void _fetchSharp(int shown) {
+  void _fetchSharp(int shown, int px, int tileW, int tileH) {
     if (widget.sharp == null || shown < LibraryImage.sharpFrom) return;
     final key = '${widget.cacheKey}@sharp';
-    if (_sharpKey == key) return;
+    final bigger = tileW > _sharpW || tileH > _sharpH;
+    final scrolling = _isScrolling(context);
+    if (_sharpKey == key && !bigger) return;
+    _sharpW = tileW;
+    _sharpH = tileH;
+    if (_sharpKey == key) {
+      final cached = _explorer.cached(key);
+      if (cached != null) _decodeOrDeferSharp(key, cached, tileW, tileH, scrolling);
+      return;
+    }
     _sharpKey = key;
     _sharpTimer?.cancel();
+    _dropScrollListener();
     final cached = _explorer.cached(key);
     if (cached != null) {
-      _decodeSharp(key, cached);
+      _decodeOrDeferSharp(key, cached, tileW, tileH, scrolling);
+      return;
+    }
+    // Skip disk sharp I/O and decoding while actively scrolling so base thumbnails show at once.
+    if (scrolling) {
+      _waitScrollQuiet(context, () => _upgradeWhenQuiet(key));
       return;
     }
     // Made already (ahead, or seen before): straight in, without the blurred one first (real
     // test of 23 November 2026: every tile showed Android's thumbnail, then the sharp one). Not
     // while flinging: hundreds of large images would be read and decoded for nothing.
     final kept = widget.kept;
-    if (kept != null && !Scrollable.recommendDeferredLoadingForContext(context)) {
+    if (kept != null) {
       _keptAsked = true;
       _sharpPending = true;
       _explorer.image(key, kept).then((bytes) {
@@ -139,8 +253,9 @@ class _LibraryImageState extends State<LibraryImage> {
         _keptAsked = false;
         if (!mounted) return;
         if (bytes != null) {
-          _decodeSharp(key, bytes);
+          _decodeSharp(key, bytes, _sharpW, _sharpH);
         } else {
+          _fetch(px);
           setState(() {}); // not made yet: the first one, and the sharp one once still
           _askSharpLater(key);
         }
@@ -156,16 +271,16 @@ class _LibraryImageState extends State<LibraryImage> {
     if (sharp == null) return;
     void ask() {
       if (!mounted || _sharpKey != key) return;
-      // Still flinging: later.
-      if (Scrollable.recommendDeferredLoadingForContext(context)) {
-        _sharpTimer = Timer(LibraryImage.sharpAfter, ask);
+      // Still scrolling: upgrade once the grid settles instead of polling during active scroll.
+      if (_isScrolling(context)) {
+        _waitScrollQuiet(context, () => _upgradeWhenQuiet(key));
         return;
       }
       _sharpPending = true;
       _explorer.image(key, sharp, low: true).then((bytes) {
         if (_sharpKey == key) _sharpPending = false;
         if (mounted && _sharpKey == key && bytes != null) {
-          _decodeSharp(key, bytes);
+          _decodeSharp(key, bytes, _sharpW, _sharpH);
         }
       });
     }
@@ -173,9 +288,9 @@ class _LibraryImageState extends State<LibraryImage> {
     _sharpTimer = Timer(LibraryImage.sharpAfter, ask);
   }
 
-  /// Decodes [bytes]; at once when already decoded (after a pinch), else in its time.
-  void _decodeSharp(String key, Uint8List bytes) {
-    final provider = MemoryImage(bytes);
+  /// Decodes [bytes] bounded to the tile's size; at once when already decoded, else in its time.
+  void _decodeSharp(String key, Uint8List bytes, int width, int height) {
+    final provider = sharpProvider(bytes, width: width, height: height, aspect: widget.aspect);
     _dropSharpStream();
     final stream = provider.resolve(createLocalImageConfiguration(context));
     var building = true;
@@ -213,6 +328,7 @@ class _LibraryImageState extends State<LibraryImage> {
     // Scrolled away before its turn: not loaded at all.
     if (_bytes == null && _asked != null) _explorer.forget(_asked!);
     _sharpTimer?.cancel();
+    _dropScrollListener();
     _dropSharpStream();
     if (_sharpPending && _sharpKey != null) _explorer.forget(_sharpKey!);
     super.dispose();
@@ -224,8 +340,10 @@ class _LibraryImageState extends State<LibraryImage> {
       builder: (context, box) {
         final dpr = MediaQuery.devicePixelRatioOf(context);
         final shown = (box.biggest.shortestSide * dpr).round().clamp(32, 1024);
+        final tileW = (box.biggest.width * dpr).round().clamp(32, 1080);
+        final tileH = (box.biggest.height * dpr).round().clamp(32, 1080);
         final px = widget.decodePx ?? shown;
-        _fetchSharp(shown);
+        _fetchSharp(shown, px, tileW, tileH);
         final sharp = _sharp;
         // Shrunk with the finest filter: a few per cent less with a plain one made it soft.
         if (sharp != null) return Image(image: sharp, fit: widget.fit, gaplessPlayback: true, filterQuality: FilterQuality.high, excludeFromSemantics: true);
@@ -433,7 +551,7 @@ Color seamOf(MedxferColors c) => Color.alphaBlend(c.accent.withValues(alpha: 0.5
 
 int gridDecodePx(BuildContext context) {
   final width = MediaQuery.sizeOf(context).width;
-  return ((width - 2 * 2) / 3 * MediaQuery.devicePixelRatioOf(context)).round().clamp(32, 1024);
+  return ((width - 3 * 2) / 4 * MediaQuery.devicePixelRatioOf(context)).round().clamp(32, 1024);
 }
 
 /// A grid's scrolling, still while two fingers pinch it ([explorerPinching]): the pinch is
@@ -489,8 +607,19 @@ class _Decor extends StatelessWidget {
   }
 }
 
+class _ScrollActivity extends InheritedWidget {
+  const _ScrollActivity({required this.scrolling, required super.child});
+
+  final ValueListenable<bool> scrolling;
+
+  @override
+  bool updateShouldNotify(_ScrollActivity old) => old.scrolling != scrolling;
+}
+
 class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMixin, TickerProviderStateMixin {
   final ScrollController _scroll = ScrollController();
+  final _scrolling = ValueNotifier<bool>(false);
+  Timer? _scrollQuietTimer;
 
   // The pinch (plan J8, WP-8.1b, real test of 17 November): the grid follows the fingers,
   // around the point between them; past a step it takes the next number of columns, the tile
@@ -604,6 +733,8 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
 
   @override
   void dispose() {
+    _scrollQuietTimer?.cancel();
+    _scrolling.dispose();
     _settle.dispose();
     _decor.dispose();
     _scaleN.dispose();
@@ -648,6 +779,7 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
       }
     }
     final px = gridDecodePx(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final config = createLocalImageConfiguration(context);
     final colors = context.colors;
     final pinch = _Pinch(
@@ -669,12 +801,18 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
     for (final i in wanted) {
       final m = items[i];
       if (state.selection.contains(Explorer.pickMedia(m).path)) pinch.picked.add(i);
-      // The same image as the grid's tile, decoded already: the sharp one as it is, else the
-      // first at cacheWidth px (LibraryImage).
-      final sharp = state.explorer.cached('${widget.kind.name}:${m.id}@sharp');
+      // The same image as the grid's tile, decoded already: the sharp one at the tile's size,
+      // else the first at cacheWidth px (LibraryImage).
+      final sharp = c < 4 ? state.explorer.cached('${widget.kind.name}:${m.id}@sharp') : null;
       final bytes = sharp ?? state.explorer.cached('${widget.kind.name}:${m.id}');
       if (bytes == null) continue;
-      final ImageProvider provider = sharp != null ? MemoryImage(sharp) : ResizeImage(MemoryImage(bytes), width: px);
+      final ImageProvider provider;
+      if (sharp != null) {
+        final rect = _layoutOf(c).rectOf(i);
+        provider = sharpProvider(sharp, width: (rect.width * dpr).round().clamp(32, 1080), height: (rect.height * dpr).round().clamp(32, 1080), aspect: m.aspect);
+      } else {
+        provider = ResizeImage(MemoryImage(bytes), width: px);
+      }
       final stream = provider.resolve(config);
       final listener = ImageStreamListener((info, sync) {
         pinch.images[i] = info.image;
@@ -962,6 +1100,20 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
               child: NotificationListener<ScrollNotification>(
                 // The next page before the end is reached.
                 onNotification: (n) {
+                  if (n.depth == 0) {
+                    if (n is ScrollStartNotification || n is ScrollUpdateNotification) {
+                      if (!_scrolling.value) _scrolling.value = true;
+                      _scrollQuietTimer?.cancel();
+                      _scrollQuietTimer = Timer(const Duration(milliseconds: 140), () {
+                        if (mounted) _scrolling.value = false;
+                      });
+                    } else if (n is ScrollEndNotification) {
+                      _scrollQuietTimer?.cancel();
+                      _scrollQuietTimer = Timer(const Duration(milliseconds: 80), () {
+                        if (mounted) _scrolling.value = false;
+                      });
+                    }
+                  }
                   if (n.metrics.extentAfter < 1500) unawaited(state.explorer.more(widget.kind));
                   return false;
                 },
@@ -976,9 +1128,11 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
                       _lines.clear();
                       _aspects = [for (final m in items) m.aspect];
                     }
-                    Widget view(ScrollController controller, int cols, Key key) => _TileColumns(
-                      columns: cols,
-                      child: CustomScrollView(
+                    Widget view(ScrollController controller, int cols, Key key) => _ScrollActivity(
+                      scrolling: _scrolling,
+                      child: _TileColumns(
+                        columns: cols,
+                        child: CustomScrollView(
                       key: key,
                       controller: controller,
                       physics: const _PinchablePhysics(),
@@ -996,6 +1150,7 @@ class _MediaGridState extends State<_MediaGrid> with AutomaticKeepAliveClientMix
                           _lined(items, days, cols),
                         SliverToBoxAdapter(child: SizedBox(height: bottomRoom(context))),
                       ],
+                    ),
                     ),
                     );
                     // The same widget while nothing it shows changed: not rebuilt.
@@ -1444,6 +1599,7 @@ class _MediaTile extends StatelessWidget {
               child: LibraryImage(
               cacheKey: '${kind.name}:${m.id}',
               decodePx: gridDecodePx(context),
+              aspect: m.aspect,
               load: (px) => state.library.thumbnail(kind, m.id, px),
               sharp: () {
                 final size = sharpSize(context);

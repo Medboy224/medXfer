@@ -14,7 +14,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show SynchronousFuture, ValueListenable;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderImage;
+import 'package:flutter/rendering.dart' show RenderImage, ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../../app.dart';
@@ -114,7 +114,9 @@ class _ImageViewerState extends State<ImageViewer> {
   final _edge = <int>{}; // set down at a side, where Android's back gesture starts: no swipe
 
   bool _primed = false;
+  bool _opening = true;
   Timer? _settle;
+  final _stripQueued = <String>{};
 
   // The photos, as far as the explorer has loaded them: more come as the end nears (it stopped
   // at the first 300, real test of 23 November 2026).
@@ -205,10 +207,23 @@ class _ImageViewerState extends State<ImageViewer> {
 
   /// The strip's thumbnails around [i], loaded before a long swipe reaches them (they showed
   /// black, real test of 23 November 2026): Android's own, quick to read, after what is on
-  /// screen.
+  /// screen. Queued nearest-first into FIFO [_waitingLow]; stale entries outside [keep] are forgotten.
   void _strip(int i) {
     final state = AppScope.of(context, listen: false).state;
     final px = gridDecodePx(context);
+    final keep = <String>{};
+    for (var d = 0; d <= stripAhead; d++) {
+      for (final j in d == 0 ? [i] : [i - d, i + d]) {
+        if (j >= 0 && j < _items.length) {
+          final m = _items[j];
+          keep.add('${m.kind.name}:${m.id}');
+        }
+      }
+    }
+    for (final stale in _stripQueued.difference(keep)) {
+      _explorer.forget(stale);
+      _stripQueued.remove(stale);
+    }
     for (var d = 1; d <= stripAhead; d++) {
       for (final j in [i + d, i - d]) {
         if (j < 0 || j >= _items.length) continue;
@@ -223,14 +238,20 @@ class _ImageViewerState extends State<ImageViewer> {
         if (bytes != null) {
           decode(bytes);
         } else {
-          unawaited(state.explorer.image(key, () => state.library.thumbnail(m.kind, m.id, px), low: true).then(decode));
+          _stripQueued.add(key);
+          unawaited(
+            state.explorer.image(key, () => state.library.thumbnail(m.kind, m.id, px), low: true).then((bytes) {
+              _stripQueued.remove(key);
+              decode(bytes);
+            }),
+          );
         }
       }
     }
   }
 
   /// How many thumbnails either side are decoded ahead, beyond loaded.
-  static const decodeAhead = 6;
+  static const decodeAhead = 12;
 
   /// How many thumbnails either side the strip loads ahead.
   static const stripAhead = 24;
@@ -239,7 +260,13 @@ class _ImageViewerState extends State<ImageViewer> {
   void dispose() {
     _settle?.cancel();
     _route?.removeStatusListener(_landing);
-    if (_primed) _explorer.removeListener(_grown);
+    if (_primed) {
+      for (final k in _stripQueued) {
+        _explorer.forget(k);
+      }
+      _stripQueued.clear();
+      _explorer.removeListener(_grown);
+    }
     _pages.dispose();
     super.dispose();
   }
@@ -277,6 +304,7 @@ class _ImageViewerState extends State<ImageViewer> {
               itemCount: _items.length,
               onPageChanged: (i) {
                 setState(() {
+                  _opening = false;
                   _index = i;
                   _zoomed = false;
                 });
@@ -289,6 +317,7 @@ class _ImageViewerState extends State<ImageViewer> {
                 key: ValueKey('photo-${_items[i].id}'),
                 entry: _items[i],
                 hero: i == _index,
+                immediate: _opening && i == widget.index,
                 from: widget.from,
                 // The controls go as soon as a pinch zooms in; the pages stop following the
                 // finger only once it lifts (changed during the pinch, it was lost, 23 November).
@@ -462,6 +491,7 @@ class _StripState extends State<_Strip> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context).state;
+    final decodePx = gridDecodePx(context);
     return SizedBox(
       key: const Key('image-strip'),
       height: _h,
@@ -472,6 +502,7 @@ class _StripState extends State<_Strip> {
             controller: _strip,
             physics: const _SnapPhysics(extent: _w),
             scrollDirection: Axis.horizontal,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
             padding: EdgeInsets.symmetric(horizontal: (box.maxWidth - _w) / 2),
             itemExtent: _w,
             itemCount: widget.items.length,
@@ -498,8 +529,8 @@ class _StripState extends State<_Strip> {
                         opacity: current ? 1 : 0.7,
                         child: LibraryImage(
                           cacheKey: '${m.kind.name}:${m.id}',
-                          decodePx: gridDecodePx(context), // decoded as the grid and the page decode them: once for all
-                          load: (_) => state.library.thumbnail(m.kind, m.id, gridDecodePx(context)),
+                          decodePx: decodePx, // decoded as the grid and the page decode them: once for all
+                          load: (_) => state.library.thumbnail(m.kind, m.id, decodePx),
                         ),
                       ),
                     ),
@@ -625,7 +656,7 @@ class _Actions extends StatelessWidget {
 /// does not), the sharp one read from the disk and the photo at the screen's size; zoomed in,
 /// the whole of it.
 class _ZoomablePhoto extends StatefulWidget {
-  const _ZoomablePhoto({super.key, required this.entry, required this.onZoom, required this.onZooming, required this.onTap, this.hero = false, this.from = HeroFrom.grid});
+  const _ZoomablePhoto({super.key, required this.entry, required this.onZoom, required this.onZooming, required this.onTap, this.hero = false, this.immediate = false, this.from = HeroFrom.grid});
 
   final MediaEntry entry;
   final HeroFrom from;
@@ -637,6 +668,9 @@ class _ZoomablePhoto extends StatefulWidget {
 
   /// The photo shown: it flies from its tile when the viewer opens, back to it when it closes.
   final bool hero;
+
+  /// True only for the initial photo opened from the grid so swiped pages wait for [settleAfter].
+  final bool immediate;
 
   /// How long a photo stays before it is decoded: a swipe running through stays less.
   static const settleAfter = Duration(milliseconds: 150);
@@ -744,7 +778,7 @@ class _ZoomablePhotoState extends State<_ZoomablePhoto> with SingleTickerProvide
     }
     // The photo opened: at once, it is the one wanted. Already decoded (a neighbour decoded
     // ahead): at once too; else once it has stayed.
-    final opened = widget.hero;
+    final opened = widget.immediate;
     final photo = _photoAt(context, m, 1.5);
     unawaited(
       photo.obtainKey(createLocalImageConfiguration(context)).then((key) {

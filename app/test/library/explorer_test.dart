@@ -66,6 +66,42 @@ void main() {
     expect(started, isNot(contains('k${Explorer.parallel}')));
   });
 
+  test('#429: urgent image load promotes queued low-priority prefetch and keeps nearest-first order', () async {
+    final e = Explorer(const NoLibrary());
+    final started = <String>[];
+    final gates = <String, Completer<Uint8List?>>{};
+    Future<Uint8List?> Function() load(String k) => () {
+      started.add(k);
+      return (gates[k] = Completer<Uint8List?>()).future;
+    };
+    for (var i = 0; i < Explorer.parallelLow + 3; i++) {
+      e.image('low-$i', load('low-$i'), low: true);
+    }
+    // Only parallelLow background loads start; the rest wait in FIFO order.
+    expect(started, [for (var i = 0; i < Explorer.parallelLow; i++) 'low-$i']);
+
+    // A visible tile asks for low-5 with high priority: promoted at once into reserved slots.
+    e.image('low-5', load('low-5'));
+    expect(started, contains('low-5'));
+    expect(started, isNot(contains('low-4')));
+
+    gates['low-0']!.complete(Uint8List(1));
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(started, contains('low-4'), reason: 'nearest queued low task starts before later ones');
+    expect(started, isNot(contains('low-6')));
+  });
+
+  test('#429: sharp cache entries do not evict base thumbnails', () async {
+    final e = Explorer(const NoLibrary());
+    await e.image('images:1', () async => Uint8List(4));
+    for (var i = 0; i < Explorer.sharpCacheSize + 5; i++) {
+      await e.image('images:s$i@sharp', () async => Uint8List(4));
+    }
+    expect(e.cached('images:1'), isNotNull);
+    expect(e.cached('images:s0@sharp'), isNull);
+  });
+
   test('a picked folder gets its size once walked', () async {
     final e = Explorer(_Sizes());
     final s = Selection()..toggle(const Pick(path: '/Docs', name: 'Docs', size: 0, kind: PickKind.folder));
