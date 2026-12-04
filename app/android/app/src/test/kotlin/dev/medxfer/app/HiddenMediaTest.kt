@@ -59,8 +59,8 @@ fun main() {
     // screen), read once per path and date.
     check(shownSize(4000, 3000, 6) == (3000 to 4000) && shownSize(4000, 3000, 8) == (3000 to 4000), "TestTurned", "a quarter turn swaps them")
     check(shownSize(4000, 3000, 1) == (4000 to 3000) && shownSize(4000, 3000, 3) == (4000 to 3000), "TestUpright", "upright or upside down: as stored")
-    val reads = mutableListOf<String>()
-    val known = HashMap<String, LongArray>()
+    val reads = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val known = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
     fun read(path: String): LongArray? {
         reads.add(path)
         return if (path.endsWith("broken.jpg")) null else longArrayOf(1600, 900, 0)
@@ -71,9 +71,22 @@ fun main() {
     check(sized[0]["width"] == 1600 && sized[0]["height"] == 900 && sized[0]["duration"] == 0L, "TestSized", "got ${sized[0]}")
     check(sized[1]["width"] == 0 && sized[1]["height"] == 0, "TestUnreadable", "unknown stays 0: got ${sized[1]}")
     withSizes(page, known, ::read)
-    check(reads == listOf("/w/A.jpg", "/w/broken.jpg", "/w/broken.jpg"), "TestReadOnce", "read again only what failed: $reads")
+    check(reads.sorted() == listOf("/w/A.jpg", "/w/broken.jpg", "/w/broken.jpg"), "TestReadOnce", "read again only what failed: $reads")
     withSizes(listOf(row("A.jpg", 10, 301) + ("path" to "/w/A.jpg")), known, ::read)
     check(reads.last() == "/w/A.jpg" && reads.size == 4, "TestChangedReadAgain", "a newer date reads it again: $reads")
+
+    // Read side by side, the page's order kept: each file mostly waits on the storage.
+    val busy = java.util.concurrent.atomic.AtomicInteger()
+    val most = java.util.concurrent.atomic.AtomicInteger()
+    val many = (1..40).map { row("IMG-$it.jpg", 10, 300) + unknown + ("path" to "/w/IMG-$it.jpg") }
+    val got = withSizes(many, java.util.concurrent.ConcurrentHashMap()) { path ->
+        most.accumulateAndGet(busy.incrementAndGet()) { a, b -> maxOf(a, b) }
+        Thread.sleep(5)
+        busy.decrementAndGet()
+        longArrayOf(path.length.toLong(), 1, 0)
+    }
+    check(most.get() >= 2, "TestSideBySide", "at most ${most.get()} read at once")
+    check(got.map { it["path"] } == many.map { it["path"] } && got.all { it["width"] == "${it["path"]}".length }, "TestOrderKept", "each row keeps its place and its own size")
 
     if (failures > 0) {
         System.err.println("$failures failure(s)")

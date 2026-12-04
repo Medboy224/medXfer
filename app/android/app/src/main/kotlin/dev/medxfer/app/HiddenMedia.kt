@@ -2,6 +2,7 @@ package dev.medxfer.app
 
 import java.io.File
 import java.text.Collator
+import java.util.concurrent.ConcurrentMap
 
 // The media WhatsApp keeps out of MediaStore with a .nomedia (its « media visibility » off, #448),
 // read from the disk as albums of their own: which folders, and their pages as MediaStore gives
@@ -54,14 +55,18 @@ fun shownSize(width: Int, height: Int, exifOrientation: Int): Pair<Int, Int> =
  * [rows] (with path and modified) with their width, height and duration from [read] (width,
  * height, duration in ms; null when unreadable, left at 0): the viewer flies to the photo's
  * shape, the whole screen without it. [known] keeps them per path and date: read once each.
+ * Read side by side: each file mostly waits on the shared storage.
  */
-fun withSizes(rows: List<Map<String, Any?>>, known: MutableMap<String, LongArray>, read: (String) -> LongArray?): List<Map<String, Any?>> =
-    rows.map { r ->
-        val path = "${r["path"]}"
-        val key = "$path@${r["modified"]}"
-        val s = known[key] ?: read(path)?.also { known[key] = it } ?: return@map r
+fun withSizes(rows: List<Map<String, Any?>>, known: ConcurrentMap<String, LongArray>, read: (String) -> LongArray?): List<Map<String, Any?>> {
+    fun keyOf(r: Map<String, Any?>) = "${r["path"]}@${r["modified"]}"
+    rows.filter { !known.containsKey(keyOf(it)) }.parallelStream().forEach { r ->
+        read("${r["path"]}")?.let { known[keyOf(r)] = it }
+    }
+    return rows.map { r ->
+        val s = known[keyOf(r)] ?: return@map r
         r + mapOf("width" to s[0].toInt(), "height" to s[1].toInt(), "duration" to s[2])
     }
+}
 
 /**
  * One page of [rows] (name, album, size, modified), as MediaStore gives the others: those whose

@@ -261,14 +261,27 @@ class Library(private val activity: Activity) {
                 if (w <= 0 || h <= 0) null else longArrayOf(if (turned) h else w, if (turned) w else h, read(MediaMetadataRetriever.METADATA_KEY_DURATION))
             }
         } else {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // A JPEG's EXIF reading gives its size too (from its frame header): one read of the
+            // file. Another kind's size from its own header, read apart.
+            val exif = try {
+                ExifInterface(path)
+            } catch (e: Exception) {
+                null
+            }
+            var w = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) ?: 0
+            var h = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0) ?: 0
+            if (w <= 0 || h <= 0) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                w = bounds.outWidth
+                h = bounds.outHeight
+            }
+            if (w <= 0 || h <= 0) {
                 null
             } else {
-                val turn = ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-                val (w, h) = shownSize(bounds.outWidth, bounds.outHeight, turn)
-                longArrayOf(w.toLong(), h.toLong(), 0)
+                val turn = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) ?: ExifInterface.ORIENTATION_NORMAL
+                val (sw, sh) = shownSize(w, h, turn)
+                longArrayOf(sw.toLong(), sh.toLong(), 0)
             }
         }
     } catch (e: Exception) {

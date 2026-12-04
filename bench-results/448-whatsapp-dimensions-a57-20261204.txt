@@ -1,0 +1,22 @@
+#448 : lecture des dimensions des fichiers WhatsApp hors de la galerie, Galaxy A57
+Android 16, arm64, APK profile de la branche (split-per-abi). Album « WhatsApp Business Images » :
+646 images reçues sous Android/media/com.whatsapp.w4b, cachées à MediaStore par un .nomedia, lues
+sur le stockage partagé (FUSE) avec l'accès à tous les fichiers. Une page = 300 images (limite du Dart).
+Mesure par un journal temporaire autour de pageOf (« list ») et withSizes (« sizes »), retiré ensuite.
+« À froid » : première ouverture de l'album après l'installation (dimensions pas encore gardées).
+« list » : ce que le lot faisait déjà avant la correction (lister le dossier, trier, couper la page) ;
+« sizes » : ce que la correction ajoute (largeur, hauteur, rotation de chaque fichier de la page).
+
+Dimensions lues une à une, deux ouvertures par JPEG (BitmapFactory, puis ExifInterface), 4/12 22:35 :
+  hidden page 300: list 136 ms, sizes 3345 ms        (à froid, première page)
+  hidden page 300: list 284 ms, sizes 2719 ms        (à froid, deuxième page)
+  hidden page 46:  list 447 ms, sizes 867 ms         (à froid, dernière page)
+  hidden page 300: list 136 ms, sizes 4 ms           (déjà lues : gardées par chemin et date)
+  Vidéo de l'écran : grille vide avec la roue pendant 3,3 s entre le choix de l'album et les images.
+
+Dimensions lues en parallèle, une ouverture par JPEG (ExifInterface donne la taille de l'en-tête SOF), 4/12 23:10 :
+  hidden page 300: list 71 ms, sizes 294 ms, exif 300, bounds 0   (à froid, première page)
+  « exif 300, bounds 0 » : les 300 images ont eu leur taille par ExifInterface, aucune par BitmapFactory.
+  Retour du développeur : « la grille est apparue rapidement, plus rapidement que la dernière fois ».
+
+Première page à froid : 3 481 ms -> 365 ms.
