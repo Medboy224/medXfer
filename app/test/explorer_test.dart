@@ -14,7 +14,7 @@ import 'package:medxfer/app.dart';
 import 'package:medxfer/app_state.dart';
 import 'package:medxfer/core/core.dart';
 import 'package:medxfer/core/fake_core.dart';
-import 'package:medxfer/features/explorer/explorer_tabs.dart' show gridDecodePx;
+import 'package:medxfer/features/explorer/explorer_tabs.dart' show gridDecodePx, sharpProvider;
 import 'package:medxfer/features/explorer/gallery_toolbar.dart';
 import 'package:medxfer/library/explorer.dart';
 import 'package:medxfer/library/selection.dart';
@@ -140,8 +140,12 @@ class _Library implements Library {
               MediaEntry(id: 100 + i, kind: MediaKind.video, name: 'film-$i.mp4', path: '/storage/emulated/0/DCIM/film-$i.mp4', size: 50 << 20, durationMs: 60000, width: 1920, height: 1080),
           ],
         };
+  final thumbAsked = <(MediaKind, int)>[];
   @override
-  Future<Uint8List?> thumbnail(MediaKind kind, int id, int size) async => thumbs ? Uint8List.fromList(_png) : null;
+  Future<Uint8List?> thumbnail(MediaKind kind, int id, int size) async {
+    thumbAsked.add((kind, id));
+    return thumbs ? Uint8List.fromList(_png) : null;
+  }
 
   /// Asked by path: the photos the library knows (those of the fake folder « DCIM »).
   final mediaAsked = <List<String>>[];
@@ -1190,6 +1194,94 @@ void main() {
     await tester.tap(find.byKey(const Key('image-share')));
     await tester.pump();
     expect(openWith.shared, [3]);
+  });
+
+  testWidgets('#429: image viewer loads near strip thumbnails first and defers heavy decode while scrubbing', (tester) async {
+    final library = _Library(photos: 35, sizes: List.filled(35, (3000, 4000)));
+    await _app(tester, library);
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    library.thumbAsked.clear();
+    library.keptAsked.clear();
+
+    await tester.tap(find.byKey(const ValueKey('open-1')));
+    await tester.pumpAndSettle();
+
+    final ids = [for (final t in library.thumbAsked) t.$2];
+    expect(ids, containsAll(<int>[2, 25]));
+    expect(ids.indexOf(2), lessThan(ids.indexOf(25)), reason: 'nearest strip thumbnails load before distant ones');
+    expect(library.keptAsked.toSet(), {1}, reason: 'only the initially opened photo triggers immediate sharp lookup');
+
+    library.keptAsked.clear();
+    final strip = find.byKey(const Key('image-strip'));
+    final g = await tester.startGesture(tester.getCenter(strip));
+    for (var i = 1; i <= 5; i++) {
+      await g.moveBy(const Offset(-48, 0));
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 25));
+    expect(library.keptAsked, isEmpty, reason: 'scrubbing the strip must not trigger immediate sharp decodes on skipped photos');
+
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    expect(library.keptAsked.length, lessThanOrEqualTo(2));
+
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('image-pages')), findsNothing);
+  });
+
+  testWidgets('#429: photo grid starts fallback thumbnail immediately when kept sharp misses', (tester) async {
+    final library = _Library(photos: 3);
+    await _app(tester, library);
+    await tester.tap(find.text('Photos'));
+    await tester.pump();
+    for (var i = 0; i < 60 && find.byKey(const ValueKey('media-1')).evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    // On the very frame the tiles mount and kept returns null, fallback thumbnails start without an extra frame.
+    expect(library.keptAsked.toSet(), {1, 2, 3});
+    expect(library.thumbAsked.map((e) => e.$2).toSet(), {1, 2, 3});
+  });
+
+  test('#429: sharpProvider caps sharp thumbnail decode to the tile cover axis', () {
+    final landscape = sharpProvider(_png, width: 358, height: 358, aspect: 4 / 3) as ResizeImage;
+    expect(landscape.height, 358);
+    expect(landscape.width, isNull);
+
+    final portrait = sharpProvider(_png, width: 358, height: 358, aspect: 3 / 4) as ResizeImage;
+    expect(portrait.width, 358);
+    expect(portrait.height, isNull);
+
+    final unknown = sharpProvider(_png, width: 700, height: 420) as ResizeImage;
+    expect(unknown.width, 700);
+    expect(unknown.height, isNull);
+  });
+
+  testWidgets('#429: photo grid defers sharp thumbnails while dragging and loads them once still', (tester) async {
+    final library = _Library(photos: 120, thumbs: true);
+    await _app(tester, library);
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    library.keptAsked.clear();
+    library.sharpAsked.clear();
+    library.thumbAsked.clear();
+
+    final grid = find.byKey(const ValueKey('media-images'));
+    final drag = await tester.startGesture(tester.getCenter(grid));
+    for (var i = 0; i < 8; i++) {
+      await drag.moveBy(const Offset(0, -60));
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(library.keptAsked, isEmpty);
+    expect(library.sharpAsked, isEmpty);
+    expect(library.thumbAsked, isNotEmpty);
+
+    await drag.up();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(library.keptAsked, isNotEmpty);
   });
 
   testWidgets('23 November: the photo flies from its tile; zoomed in by a double tap, the controls go, and come back', (tester) async {

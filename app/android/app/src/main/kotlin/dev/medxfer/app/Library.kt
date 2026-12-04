@@ -23,6 +23,7 @@ import android.provider.MediaStore
 import android.util.Size
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 
@@ -30,13 +31,16 @@ import java.util.concurrent.RejectedExecutionException
 // launched from the home screen, the media of MediaStore, the files of the storage. Everything
 // slow runs on a thread of its own; the answers come back on the main thread.
 class Library(private val activity: Activity) {
-    // Thumbnails decode on several cores at once; the Dart side keeps at most a few asked (6, of
-    // which 4 sharp ones).
+    // Thumbnails decode on several cores at once; the Dart side keeps at most a few asked (8, of
+    // which 4 sharp ones). Fast thumbnails stay on their own pool so heavy decodes never stall them.
     private val worker = Executors.newFixedThreadPool(6)
+    private val thumbWorker = Executors.newFixedThreadPool(minOf(8, maxOf(4, Runtime.getRuntime().availableProcessors())))
 
-    private fun <T> later(work: () -> T, done: (T?, String?) -> Unit) {
+    private fun <T> later(work: () -> T, done: (T?, String?) -> Unit) = laterOn(worker, work, done)
+
+    private fun <T> laterOn(pool: ExecutorService, work: () -> T, done: (T?, String?) -> Unit) {
         try {
-            worker.execute {
+            pool.execute {
                 val (value, error) = try {
                     work() to null
                 } catch (_: OutOfMemoryError) {
@@ -273,9 +277,11 @@ class Library(private val activity: Activity) {
     }
 
     /** A media's thumbnail as JPEG, decoded at the size shown (UI-1). */
-    fun thumbnail(kind: String, id: Long, size: Int, done: (ByteArray?, String?) -> Unit) = later({
-        val uri = ContentUris.withAppendedId(collection(kind), id)
-        keptThumbnail(uri, size) ?: jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null))
+    fun thumbnail(kind: String, id: Long, size: Int, done: (ByteArray?, String?) -> Unit) = laterOn(thumbWorker, {
+        withDemand {
+            val uri = ContentUris.withAppendedId(collection(kind), id)
+            keptThumbnail(uri, size) ?: jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null))
+        }
     }, done)
 
     /**
@@ -309,9 +315,8 @@ class Library(private val activity: Activity) {
      * [sharpMaxBytes]), read again in a few ms, made anew when the photo changes ([modified] in
      * its name).
      */
-    fun sharpThumbnail(kind: String, id: Long, height: Int, width: Int, modified: Long, keptOnly: Boolean, done: (ByteArray?, String?) -> Unit) = later({
-        demand.incrementAndGet() // the preparation waits meanwhile
-        try {
+    fun sharpThumbnail(kind: String, id: Long, height: Int, width: Int, modified: Long, keptOnly: Boolean, done: (ByteArray?, String?) -> Unit) = laterOn(if (keptOnly) thumbWorker else worker, {
+        withDemand {
             val file = sharpFile(kind, id, modified, height, width)
             if (file.isFile) {
                 file.setLastModified(System.currentTimeMillis()) // the least recently seen go first
@@ -321,8 +326,6 @@ class Library(private val activity: Activity) {
             } else {
                 makeSharp(kind, id, height, width).also { keep(file, it) }
             }
-        } finally {
-            demand.decrementAndGet()
         }
     }, done)
 
@@ -401,7 +404,16 @@ class Library(private val activity: Activity) {
     private val systemSide = java.util.concurrent.atomic.AtomicInteger(0) // the largest short side seen
     private val sharpDir by lazy { File(activity.cacheDir, "sharp").apply { mkdirs() } }
     private val sharpWrites = java.util.concurrent.atomic.AtomicInteger(0)
-    private val demand = java.util.concurrent.atomic.AtomicInteger(0) // sharp images asked by the screen
+    private val demand = java.util.concurrent.atomic.AtomicInteger(0) // interactive image work asked by the screen
+
+    private inline fun <T> withDemand(block: () -> T): T {
+        demand.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            demand.decrementAndGet()
+        }
+    }
 
     // The sharp thumbnails made ahead, as a gallery does (23 November 2026: made when first seen,
     // a camera's photo took 70-130 ms; kept, 1 ms). One thread, in the background, newest first,
@@ -491,49 +503,53 @@ class Library(private val activity: Activity) {
      * frames a second, 24 November 2026).
      */
     fun decodePhoto(path: String, width: Int, height: Int, done: (ByteArray?, String?) -> Unit) = later({
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
-            decoder.setTargetSampleSize(computePhotoSampleSize(info.size.width, info.size.height, width, height))
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        }
-        try {
-            jpeg(bitmap, 92)
-        } finally {
-            bitmap.recycle()
+        withDemand {
+            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
+                decoder.setTargetSampleSize(computePhotoSampleSize(info.size.width, info.size.height, width, height))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            try {
+                jpeg(bitmap, 92)
+            } finally {
+                bitmap.recycle()
+            }
         }
     }, done)
 
     /** A file's thumbnail by its kind: image, video, PDF (first page), APK (its icon); else null. */
     fun fileThumbnail(path: String, size: Int, done: (ByteArray?, String?) -> Unit) = later({
-        val f = File(path)
-        when (f.extension.lowercase()) {
-            in IMAGES -> jpeg(ThumbnailUtils.createImageThumbnail(f, Size(size, size), null))
-            in VIDEOS -> jpeg(ThumbnailUtils.createVideoThumbnail(f, Size(size, size), null))
-            "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                PdfRenderer(fd).use { pdf ->
-                    if (pdf.pageCount <= 0) return@later null
-                    pdf.openPage(0).use { page ->
-                        if (page.width <= 0 || page.height <= 0) return@later null
-                        val maxSide = size.coerceIn(1, MAX_DECODE_SIDE)
-                        val scale = maxSide.toFloat() / maxOf(page.width, page.height)
-                        val bmp = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
-                        try {
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            jpeg(bmp)
-                        } finally {
-                            bmp.recycle()
+        withDemand {
+            val f = File(path)
+            when (f.extension.lowercase()) {
+                in IMAGES -> jpeg(ThumbnailUtils.createImageThumbnail(f, Size(size, size), null))
+                in VIDEOS -> jpeg(ThumbnailUtils.createVideoThumbnail(f, Size(size, size), null))
+                "pdf" -> ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    PdfRenderer(fd).use { pdf ->
+                        if (pdf.pageCount <= 0) return@later null
+                        pdf.openPage(0).use { page ->
+                            if (page.width <= 0 || page.height <= 0) return@later null
+                            val maxSide = size.coerceIn(1, MAX_DECODE_SIDE)
+                            val scale = maxSide.toFloat() / maxOf(page.width, page.height)
+                            val bmp = Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()), Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                jpeg(bmp)
+                            } finally {
+                                bmp.recycle()
+                            }
                         }
                     }
                 }
+                "apk" -> {
+                    val pm = activity.packageManager
+                    val info = pm.getPackageArchiveInfo(path, 0)?.applicationInfo ?: return@later null
+                    info.sourceDir = path
+                    info.publicSourceDir = path
+                    drawablePng(info.loadIcon(pm), size)
+                }
+                else -> null
             }
-            "apk" -> {
-                val pm = activity.packageManager
-                val info = pm.getPackageArchiveInfo(path, 0)?.applicationInfo ?: return@later null
-                info.sourceDir = path
-                info.publicSourceDir = path
-                drawablePng(info.loadIcon(pm), size)
-            }
-            else -> null
         }
     }, done)
 
@@ -620,6 +636,7 @@ class Library(private val activity: Activity) {
         prepareRun.incrementAndGet()
         unwatch()
         preparer.shutdownNow()
+        thumbWorker.shutdown()
         worker.shutdown()
     }
 

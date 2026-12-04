@@ -1,6 +1,7 @@
 import 'media/pdf_document.dart';
 import 'media/video_player_adapter.dart';
 import 'platform/open_with.dart';
+import 'dart:ffi' show IntPtr, sizeOf;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -28,6 +29,11 @@ import 'settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (sizeOf<IntPtr>() == 8) {
+    PaintingBinding.instance.imageCache
+      ..maximumSize = 2000
+      ..maximumSizeBytes = 160 << 20;
+  }
   AppLog.install();
   FrameStats.start();
   // Read before the first frame: the saved theme from the start, without a flash.
