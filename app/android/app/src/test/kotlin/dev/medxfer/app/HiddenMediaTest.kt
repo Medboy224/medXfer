@@ -55,6 +55,26 @@ fun main() {
     check(pageOf(rows, 0, 10, "date", true, " C. ").map { it["name"] } == listOf("c.jpg"), "TestSearchName", "the name holds the search")
     check(pageOf(rows, 0, 10, "date", true, "business").size == 3, "TestSearchAlbum", "the album holds the search")
 
+    // Each media of a page with its size as shown (the viewer flies to it: without, to the whole
+    // screen), read once per path and date.
+    check(shownSize(4000, 3000, 6) == (3000 to 4000) && shownSize(4000, 3000, 8) == (3000 to 4000), "TestTurned", "a quarter turn swaps them")
+    check(shownSize(4000, 3000, 1) == (4000 to 3000) && shownSize(4000, 3000, 3) == (4000 to 3000), "TestUpright", "upright or upside down: as stored")
+    val reads = mutableListOf<String>()
+    val known = HashMap<String, LongArray>()
+    fun read(path: String): LongArray? {
+        reads.add(path)
+        return if (path.endsWith("broken.jpg")) null else longArrayOf(1600, 900, 0)
+    }
+    val unknown = mapOf<String, Any?>("width" to 0, "height" to 0, "duration" to 0L) // as the disk's rows come
+    val page = listOf(row("A.jpg", 10, 300) + unknown + ("path" to "/w/A.jpg"), row("broken.jpg", 10, 300) + unknown + ("path" to "/w/broken.jpg"))
+    val sized = withSizes(page, known, ::read)
+    check(sized[0]["width"] == 1600 && sized[0]["height"] == 900 && sized[0]["duration"] == 0L, "TestSized", "got ${sized[0]}")
+    check(sized[1]["width"] == 0 && sized[1]["height"] == 0, "TestUnreadable", "unknown stays 0: got ${sized[1]}")
+    withSizes(page, known, ::read)
+    check(reads == listOf("/w/A.jpg", "/w/broken.jpg", "/w/broken.jpg"), "TestReadOnce", "read again only what failed: $reads")
+    withSizes(listOf(row("A.jpg", 10, 301) + ("path" to "/w/A.jpg")), known, ::read)
+    check(reads.last() == "/w/A.jpg" && reads.size == 4, "TestChangedReadAgain", "a newer date reads it again: $reads")
+
     if (failures > 0) {
         System.err.println("$failures failure(s)")
         kotlin.system.exitProcess(1)

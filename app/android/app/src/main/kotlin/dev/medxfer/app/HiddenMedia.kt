@@ -46,6 +46,23 @@ fun outsideId(path: String): Long {
     return -1L - (h ushr 1)
 }
 
+/** Width and height as shown: swapped when the EXIF orientation turns the picture a quarter (5 to 8). */
+fun shownSize(width: Int, height: Int, exifOrientation: Int): Pair<Int, Int> =
+    if (exifOrientation in 5..8) height to width else width to height
+
+/**
+ * [rows] (with path and modified) with their width, height and duration from [read] (width,
+ * height, duration in ms; null when unreadable, left at 0): the viewer flies to the photo's
+ * shape, the whole screen without it. [known] keeps them per path and date: read once each.
+ */
+fun withSizes(rows: List<Map<String, Any?>>, known: MutableMap<String, LongArray>, read: (String) -> LongArray?): List<Map<String, Any?>> =
+    rows.map { r ->
+        val path = "${r["path"]}"
+        val key = "$path@${r["modified"]}"
+        val s = known[key] ?: read(path)?.also { known[key] = it } ?: return@map r
+        r + mapOf("width" to s[0].toInt(), "height" to s[1].toInt(), "duration" to s[2])
+    }
+
 /**
  * One page of [rows] (name, album, size, modified), as MediaStore gives the others: those whose
  * name or album holds [search], sorted by [sort] (date, name in the user's order of letters,

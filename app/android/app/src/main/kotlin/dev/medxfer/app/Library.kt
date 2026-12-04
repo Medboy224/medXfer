@@ -7,12 +7,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
@@ -152,7 +155,7 @@ class Library(private val activity: Activity) {
         // A folder WhatsApp hides (its key is its path): read from the disk.
         if (inAlbum.startsWith("/")) {
             val dir = hiddenFolders(kind).firstOrNull { it.path == inAlbum } ?: return@later emptyList<Map<String, Any?>>()
-            return@later pageOf(hiddenRows(kind, dir), offset, limit, sort, descending, search)
+            return@later withSizes(pageOf(hiddenRows(kind, dir), offset, limit, sort, descending, search), sizes) { sizeOf(kind, it) }
         }
         val uri = collection(kind)
         val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
@@ -241,6 +244,35 @@ class Library(private val activity: Activity) {
         val id = outsideId(f.path)
         outside[id] = f.path
         mapOf("id" to id, "name" to f.name, "path" to f.path, "size" to f.length(), "modified" to f.lastModified() / 1000, "album" to dir.name, "duration" to 0L, "width" to 0, "height" to 0)
+    }
+
+    /**
+     * A file's width and height as shown, and duration in ms, from its header (a photo's EXIF
+     * orientation, a video's rotation); null if unreadable.
+     */
+    private fun sizeOf(kind: String, path: String): LongArray? = try {
+        if (kind == "video") {
+            MediaMetadataRetriever().use { r ->
+                r.setDataSource(path)
+                fun read(key: Int) = r.extractMetadata(key)?.toLongOrNull() ?: 0L
+                val w = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val h = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                val turned = read(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 == 90L
+                if (w <= 0 || h <= 0) null else longArrayOf(if (turned) h else w, if (turned) w else h, read(MediaMetadataRetriever.METADATA_KEY_DURATION))
+            }
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                null
+            } else {
+                val turn = ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                val (w, h) = shownSize(bounds.outWidth, bounds.outHeight, turn)
+                longArrayOf(w.toLong(), h.toLong(), 0)
+            }
+        }
+    } catch (e: Exception) {
+        null
     }
 
     /**
@@ -686,6 +718,9 @@ class Library(private val activity: Activity) {
 
         /** The paths of the media outside MediaStore given to Dart, by their id ([outsideId]). */
         private val outside = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+        /** Their sizes and durations as read ([sizeOf]), by path and date ([withSizes]). */
+        private val sizes = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
 
         private val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif")
         private val VIDEOS = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v", "ts", "wmv")
