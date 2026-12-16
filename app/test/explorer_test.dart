@@ -805,6 +805,23 @@ void main() {
         reason: 'the basket stays while something is picked');
   });
 
+  testWidgets('#447: connected, the bar and the banner stay while the grid scrolls; the top line folds as before', (tester) async {
+    final library = _Library(photos: 90);
+    final (core, _) = await _app(tester, library);
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}));
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    double shown() => tester.widget<SizeTransition>(find.ancestor(of: find.byKey(const Key('home-menu')), matching: find.byType(SizeTransition)).first).sizeFactor.value;
+
+    await tester.drag(find.byKey(const ValueKey('media-images')), const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(shown(), 0);
+    expect(tester.widget<IgnorePointer>(find.ancestor(of: find.byKey(const Key('bottom-bar')), matching: find.byType(IgnorePointer)).first).ignoring, isFalse,
+        reason: 'connected, the bar stays');
+    expect(tester.getRect(find.byKey(const Key('bottom-bar'))).bottom, lessThanOrEqualTo(tester.view.physicalSize.height / tester.view.devicePixelRatio));
+    expect(tester.getRect(find.byKey(const Key('session-banner'))).top, greaterThanOrEqualTo(0));
+  });
+
   testWidgets('WP-8.1b: two fingers spread the grid to fewer columns, pinch it back; the list does not move meanwhile', (tester) async {
     final library = _Library(photos: 90);
     await _app(tester, library);

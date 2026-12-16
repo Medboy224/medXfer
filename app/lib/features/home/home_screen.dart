@@ -32,6 +32,7 @@ import '../settings/settings_screen.dart';
 import '../transfer/transfer_screen.dart';
 import '../trusted/trusted_screen.dart';
 import '../webshare/web_share_screen.dart';
+import 'connection_sheet.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -81,45 +82,50 @@ class HomeScreen extends StatelessWidget {
       );
     }
     // Something picked in the explorer: the basket, and send (or connect first).
-    if (!state.selection.isEmpty) return _Basket(connected: connection.session != null);
-    final s = connection.session;
-    if (s != null) {
+    if (!state.selection.isEmpty) return _Basket(connected: connection.session != null, reconnecting: connection.reconnecting);
+    if (connection.session != null) {
+      // The device is named in the banner above. Sending waits for a lost session to come back.
+      final ready = !connection.reconnecting;
+      if (!state.filePicker.supported) {
+        // Without a picker: the session's end.
+        return SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            key: const Key('disconnect'),
+            onPressed: () => unawaited(connection.disconnect()),
+            icon: const Icon(Icons.link_off_rounded),
+            label: Text(l.disconnect),
+          ),
+        );
+      }
       return Row(
         children: [
-          const SizedBox(width: 10),
-          Expanded(child: _Who(label: l.connectedToLabel, name: s.name.isEmpty ? s.ip : s.name)),
-          if (state.filePicker.supported) ...[
-            // A whole folder: the desktops (Android: with the explorer of WP-B.9).
-            if (state.filePicker.folders) ...[
-              IconButton.outlined(
-                key: const Key('send-folder'),
-                tooltip: l.sendFolder,
-                style: IconButton.styleFrom(side: BorderSide(color: c.border, width: 2)),
-                onPressed: () async {
-                  final folder = await state.filePicker.folder();
-                  if (folder != null) await state.transfers.send([folder]);
-                },
-                icon: const Icon(Icons.drive_folder_upload_rounded),
-              ),
-              const SizedBox(width: 6),
-            ],
-            Flexible(
-              child: FilledButton.icon(
-                key: const Key('send-files'),
-                onPressed: () async => state.transfers.sendPicked(await state.filePicker.files()),
-                icon: const Icon(Icons.north_east_rounded),
-                iconAlignment: IconAlignment.end,
-                label: Text(l.sendFiles, maxLines: 1, overflow: TextOverflow.ellipsis),
-              ),
+          // A whole folder: the desktops (Android: with the explorer of WP-B.9).
+          if (state.filePicker.folders) ...[
+            IconButton.outlined(
+              key: const Key('send-folder'),
+              tooltip: l.sendFolder,
+              style: IconButton.styleFrom(side: BorderSide(color: c.border, width: 2)),
+              onPressed: ready
+                  ? () async {
+                      final folder = await state.filePicker.folder();
+                      if (folder != null) await state.transfers.send([folder]);
+                    }
+                  : null,
+              icon: const Icon(Icons.drive_folder_upload_rounded),
             ),
-          ] else
-            // Without a picker: the session's end.
-            OutlinedButton.icon(
-              key: const Key('disconnect'),
-              onPressed: () => unawaited(connection.disconnect()),
-              icon: const Icon(Icons.link_off_rounded),
-              label: Text(l.disconnect),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: FilledButton.icon(
+              key: const Key('send-files'),
+              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48), disabledBackgroundColor: c.border),
+              onPressed: ready ? () async => state.transfers.sendPicked(await state.filePicker.files()) : null,
+              icon: const Icon(Icons.north_east_rounded),
+              iconAlignment: IconAlignment.end,
+              label: Text(l.sendFiles, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
+          ),
         ],
       );
     }
@@ -160,12 +166,12 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-/// The home screen's frame (plan J8, WP-8.1b): scrolling down folds the top line and the
-/// toolbar away and hides the bar, for the content; scrolling up brings them back. The bar stays
-/// while something is picked or a transfer runs.
 /// What the back button leads to, once asked.
 enum _Exit { toBack, quit }
 
+/// The home screen's frame (plan J8, WP-8.1b): scrolling down folds the top line and the
+/// toolbar away and hides the bar, for the content; scrolling up brings them back. The bar stays
+/// while something is picked, a transfer runs, or a device is connected (#447).
 class _HomeFrame extends StatefulWidget {
   const _HomeFrame();
 
@@ -563,7 +569,7 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
         listenable: Listenable.merge([state.connection, state.transfers, state.selection]),
         builder: (context, _) {
           final a = state.transfers.active;
-          final keep = !state.selection.isEmpty || (a != null && a.stage != Stage.done);
+          final keep = !state.selection.isEmpty || (a != null && a.stage != Stage.done) || state.connection.session != null;
           final hidden = _folded && !keep;
           return SafeArea(
             child: AnimatedSlide(
@@ -636,27 +642,6 @@ class _TopLine extends StatelessWidget {
           const SizedBox(width: 2),
         ],
       ),
-    );
-  }
-}
-
-/// A small label over a name: « Connecté à » / « PC Naruto ».
-class _Who extends StatelessWidget {
-  const _Who({required this.label, required this.name});
-
-  final String label;
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: TextStyle(color: c.muted, fontSize: 12)),
-        Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-      ],
     );
   }
 }
@@ -748,7 +733,8 @@ class _CoreLine extends StatelessWidget {
   }
 }
 
-/// Who this device is connected to; both send and receive while it lasts.
+/// Who this device is connected to, on one line that stays while the lists scroll (#447); both
+/// send and receive while it lasts. Touched, the connection's sheet.
 class _SessionBanner extends StatelessWidget {
   const _SessionBanner();
 
@@ -761,42 +747,60 @@ class _SessionBanner extends StatelessWidget {
       listenable: connection,
       builder: (context, _) {
         final s = connection.session;
+        Widget? line;
+        if (s != null) {
+          final (icon, color) = linkIcon(context, linkState(connection));
+          final title = l.connectedTo(s.name.isEmpty ? s.ip : s.name);
+          final where = connection.reconnecting ? l.reconnectingShort : s.ip;
+          void open() => unawaited(showConnectionSheet(context));
+          line = Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Semantics(
+              button: true,
+              label: '$title, $where',
+              hint: l.connectionOptions,
+              onTap: open,
+              excludeSemantics: true,
+              child: Material(
+                key: const Key('session-banner'),
+                color: c.soft,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: open,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 40),
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 12),
+                        Icon(icon, size: 18, color: color),
+                        const SizedBox(width: 8),
+                        // The name before the address: short of room, the address is cut first.
+                        Expanded(
+                          child: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(text: title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: c.text)),
+                                TextSpan(text: '  $where', style: TextStyle(fontSize: 12, color: connection.reconnecting ? c.warn : c.muted)),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 44, height: 40, child: Icon(Icons.more_vert_rounded, size: 18)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
         return AnimatedSize(
           duration: MediaQuery.of(context).disableAnimations ? Duration.zero : const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-          child: s == null
-              ? const SizedBox(width: double.infinity)
-              : Container(
-                  key: const Key('session-banner'),
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-                  decoration: BoxDecoration(color: c.soft, borderRadius: BorderRadius.circular(controlRadius)),
-                  child: Row(
-                    children: [
-                      Icon(connection.reconnecting ? Icons.sync_problem_rounded : (s.mutual ? Icons.verified_user_rounded : Icons.link_rounded), color: c.accent),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(l.connectedTo(s.name.isEmpty ? s.ip : s.name), style: TextStyle(fontWeight: FontWeight.w800, color: c.text)),
-                            Text(connection.reconnecting ? l.reconnecting : s.ip, style: TextStyle(color: c.muted, fontSize: 12)),
-                          ],
-                        ),
-                      ),
-                      PopupMenuButton<String>(
-                        key: const Key('session-menu'),
-                        tooltip: l.menu,
-                        onSelected: (v) => unawaited(v == 'trust' ? connection.offerTrust() : connection.disconnect()),
-                        itemBuilder: (_) => [
-                          if (!s.mutual) PopupMenuItem(value: 'trust', child: Text(l.offerTrust)),
-                          PopupMenuItem(value: 'disconnect', child: Text(l.disconnect)),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+          child: line ?? const SizedBox(width: double.infinity),
         );
       },
     );
@@ -805,9 +809,12 @@ class _SessionBanner extends StatelessWidget {
 
 /// The basket: how many items, how large; to a browser, then send (or connect first).
 class _Basket extends StatelessWidget {
-  const _Basket({required this.connected});
+  const _Basket({required this.connected, required this.reconnecting});
 
   final bool connected;
+
+  /// The session lost for now: send waits for it.
+  final bool reconnecting;
 
   Future<void> _send(BuildContext context) async {
     final state = AppScope.of(context, listen: false).state;
@@ -885,8 +892,12 @@ class _Basket extends StatelessWidget {
         const SizedBox(width: 6),
         FilledButton.icon(
           key: const Key('basket-send'),
-          onPressed: () =>
-              connected ? unawaited(_send(context)) : unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ConnectScreen()))),
+          style: FilledButton.styleFrom(disabledBackgroundColor: c.border),
+          onPressed: !connected
+              ? () => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ConnectScreen())))
+              : reconnecting
+                  ? null
+                  : () => unawaited(_send(context)),
           icon: Icon(connected ? Icons.north_east_rounded : Icons.link_rounded),
           iconAlignment: connected ? IconAlignment.end : IconAlignment.start,
           label: Text(connected ? l.sendSelection : l.connect, maxLines: 1),

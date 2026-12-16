@@ -461,6 +461,40 @@ void main() {
     expect(notices.whereType<TrustIncomplete>().single.local, isTrue);
   });
 
+  test('#447: trust offered from here waits for the answer; it ends with the answer, the session, or a refusal', () async {
+    final core = FakeCore()..on('trust_offer', (_) => const FakeAnswer());
+    final c = Connection(core);
+    c.take(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}));
+    expect(c.trustPending, isFalse);
+    await c.offerTrust();
+    expect(c.trustPending, isTrue);
+    // The peer's own pair_accept, inside the session: the offer still waits.
+    c.take(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8'}));
+    expect(c.trustPending, isTrue);
+    c.take(const CoreEvent('trust_established', data: {'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW'}));
+    expect((c.trustPending, c.session!.mutual), (false, true));
+
+    for (final end in const [
+      CoreEvent('trust_declined', data: {'reason': 'declined'}),
+      CoreEvent('trust_declined', data: {'reason': 'no_answer'}),
+      // The session started again: its negotiation is new, the offer gone with the old one.
+      CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}),
+      CoreEvent('disconnected', data: {'reason': 'user requested disconnect'}),
+    ]) {
+      c.take(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}));
+      await c.offerTrust();
+      expect(c.trustPending, isTrue, reason: end.name);
+      c.take(end);
+      expect(c.trustPending, isFalse, reason: '${end.name} ${end.map}');
+    }
+
+    // Refused by the core (no session there any more): nothing waits.
+    core.on('trust_offer', (_) => const FakeAnswer(ok: false, replies: [CoreEvent('action_error', data: {'error': 'not paired with any device'})]));
+    c.take(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}));
+    await c.offerTrust();
+    expect(c.trustPending, isFalse);
+  });
+
   test('a known device with another key: refused, and said (ID-05)', () async {
     final core = FakeCore()
       ..on('pair', (_) => const FakeAnswer(

@@ -402,6 +402,7 @@ class Connection extends ChangeNotifier {
   String? _pinNeeded;
   PeerSession? _session;
   bool _reconnecting = false;
+  bool _trustPending = false;
   TrustOffer? _trustOffer;
   List<TrustedDevice> _trusted = const [];
   bool _showing = false;
@@ -495,6 +496,9 @@ class Connection extends ChangeNotifier {
   String? get pinNeeded => _pinNeeded;
   PeerSession? get session => _session;
   bool get reconnecting => _reconnecting;
+
+  /// This user offered mutual trust ([offerTrust]) and the other one has not answered yet.
+  bool get trustPending => _trustPending;
   TrustOffer? get trustOffer => _trustOffer;
   List<TrustedDevice> get trusted => _trusted;
 
@@ -1100,7 +1104,20 @@ class Connection extends ChangeNotifier {
 
   Future<void> disconnect() => _call('disconnect');
 
-  Future<void> offerTrust() => _call('trust_offer');
+  /// [trustPending] from the call, not from its reply: the answer may arrive before the reply.
+  Future<void> offerTrust() async {
+    _trustPending = true;
+    notifyListeners();
+    var sent = false;
+    try {
+      sent = (await _call('trust_offer')).ok;
+    } finally {
+      if (!sent && _trustPending) {
+        _trustPending = false;
+        notifyListeners();
+      }
+    }
+  }
 
   Future<void> answerTrust(bool accept) {
     _trustOffer = null;
@@ -1179,6 +1196,9 @@ class Connection extends ChangeNotifier {
               )
             : PeerSession(name: name, ip: ip, fingerprint: (m['fingerprint'] as String?) ?? '', mutual: m['mutual'] == true);
         _reconnecting = false;
+        // A session started, or started again (its paired says mutual), negotiates trust anew:
+        // an offer made before is gone. The peer's pair_accept inside a session does not say it.
+        if (m.containsKey('mutual')) _trustPending = false;
         _pinNeeded = null;
         _askedPin = null;
         if (before == null) {
@@ -1211,6 +1231,7 @@ class Connection extends ChangeNotifier {
         _session = null;
         _reconnecting = false;
         _trustOffer = null;
+        _trustPending = false;
         // The network made for this session: no longer needed once left. Lost, it waits for the
         // other device as long as that one comes back (rejoinFor, as on the joining side): it was
         // stopped at once, and the phone that joined it again 8 s later found none (real test of
@@ -1259,10 +1280,12 @@ class Connection extends ChangeNotifier {
       case 'trust_established':
         _session = _session?.copyWith(mutual: true);
         _trustOffer = null;
+        _trustPending = false;
         _notices.add(TrustEstablished((m['device_name'] as String?) ?? _session?.name ?? ''));
         unawaited(loadTrusted());
       case 'trust_declined':
         _trustOffer = null;
+        _trustPending = false;
         _notices.add(TrustDeclined(noAnswer: m['reason'] == 'no_answer'));
       case 'trust_incomplete':
         _notices.add(TrustIncomplete(name: (m['device_name'] as String?) ?? '', local: m['side'] == 'local'));
