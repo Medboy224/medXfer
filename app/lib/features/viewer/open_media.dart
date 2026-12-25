@@ -82,11 +82,8 @@ double _beforeSlowIn(double t) {
   return (lo + hi) / 2;
 }
 
-/// The viewer of photos opens as a phone's gallery does (filmed on 23 November 2026): black, the
-/// photo growing from its tile to the screen in 0.22 s, the controls coming in after; closing,
-/// the grid back at once behind the photo, which shrinks into its tile.
-/// The black comes over the first 80 ms: at once, it flashed over the grid before the photo had
-/// grown, the whole screen black for a dark one (filmed at 60 frames a second, 23 November 2026).
+/// Photo viewer route: fades the black backdrop across the full open (220 ms) and close (200 ms)
+/// transitions while the photo hero flies between its tile and full screen (#453).
 class _PhotoRoute extends PageRouteBuilder<void> {
   _PhotoRoute(Widget viewer)
     : super(
@@ -100,7 +97,7 @@ class _PhotoRoute extends PageRouteBuilder<void> {
           builder: (context, child) {
             final status = animation.status;
             final leaving = status == AnimationStatus.reverse || status == AnimationStatus.dismissed;
-            final black = leaving ? 0.0 : Curves.easeOut.transform((animation.value / blackIn).clamp(0.0, 1.0));
+            final black = (leaving ? Curves.easeIn : Curves.easeOut).transform(animation.value.clamp(0.0, 1.0));
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -116,9 +113,6 @@ class _PhotoRoute extends PageRouteBuilder<void> {
           },
         ),
       );
-
-  /// The share of the opening the black takes to come in: 80 of its 220 ms.
-  static const blackIn = 80 / 220;
 }
 
 /// What a media is: its size, its picture's size, its date, its length.

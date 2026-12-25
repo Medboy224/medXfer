@@ -283,8 +283,7 @@ class _ImageViewerState extends State<ImageViewer> {
     final m = _items[_index];
     return Theme(
       data: ThemeData.dark(useMaterial3: true).copyWith(colorScheme: ColorScheme.dark(primary: accent)),
-      // Transparent: the black behind is the route's, gone at once when it closes, the grid
-      // seen behind the photo flying back to its tile (openMedia).
+      // Transparent: the black backdrop is owned by _PhotoRoute and fades across open and close (#453).
       child: PopScope(
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) _leave();
