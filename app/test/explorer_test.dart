@@ -1498,7 +1498,7 @@ void main() {
     expect(r.bottom, lessThanOrEqualTo(tester.view.physicalSize.height / tester.view.devicePixelRatio));
   });
 
-  testWidgets('23 November: opening, the black comes over the first 80 ms, and the photo is on its way from the first frame', (tester) async {
+  testWidgets('#453: photo viewer backdrop fades smoothly across full open (220 ms) and close (200 ms)', (tester) async {
     await _app(tester, _Library(photos: 3, sizes: const [(3000, 4000), (3000, 4000), (3000, 4000)]));
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
@@ -1511,10 +1511,26 @@ void main() {
     final flying = tester.getRect(find.byKey(const Key('photo-flying')));
     final screen = tester.view.physicalSize.width / tester.view.devicePixelRatio;
     expect((flying.width - tile.width) / (screen - tile.width), greaterThan(0.08), reason: "grown already (Flutter's own curve: 1 %)");
+    // Still mid-flight at 96 ms of 220 ms: backdrop must not have snapped to opaque black yet.
     await tester.pump(const Duration(milliseconds: 80));
-    expect(black(), 1);
+    expect(black(), inExclusiveRange(0.3, 0.9), reason: 'backdrop rises across the full 220 ms flight');
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('photo-flying')), findsNothing);
+    expect(black(), 1);
+
+    // Closing: backdrop fades out across the 200 ms return instead of disappearing on frame 1.
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('photo-backdrop')), findsOneWidget, reason: 'backdrop stays visible while closing');
+    final at50 = black();
+    expect(at50, inExclusiveRange(0.2, 0.95));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(black(), lessThan(at50));
+    expect(black(), greaterThan(0));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('photo-backdrop')), findsNothing);
+    expect(find.byKey(const Key('image-pages')), findsNothing);
   });
 
   testWidgets("23 November: Android's back drawn as the pages move: they come back to the photo shown and hold still", (tester) async {
