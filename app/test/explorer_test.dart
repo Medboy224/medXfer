@@ -2666,6 +2666,62 @@ void main() {
     expect(find.byKey(const Key('mini-audio-player')), findsNothing);
   });
 
+  testWidgets('#461 (PR 1b): redesigned MusicScreen exposes file badge, ±10 s seek, file info, and interactive queue in portrait and landscape', (tester) async {
+    final players = _FakePlayers();
+    final (_, state) = await _app(tester, _Library(songs: 2), players: players);
+    await tester.ensureVisible(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-9')));
+    await tester.pumpAndSettle();
+
+    final p = players.made.single;
+    expect(find.textContaining('MP3'), findsWidgets);
+    expect(find.textContaining('1 / 2'), findsOneWidget);
+
+    // Quick ±10 s skip buttons move the player position.
+    await tester.tap(find.byKey(const Key('player-forward-10')));
+    await tester.pump();
+    expect(p.position, const Duration(seconds: 10));
+    await tester.tap(find.byKey(const Key('player-back-10')));
+    await tester.pump();
+    expect(p.position, Duration.zero);
+
+    // File info button opens medXfer's item info sheet.
+    await tester.tap(find.byKey(const Key('audio-info')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('item-info-sheet')), findsOneWidget);
+    Navigator.of(tester.element(find.byKey(const Key('item-info-sheet')))).pop();
+    await tester.pumpAndSettle();
+
+    // Portrait queue sheet lets user pick a track for transfer and jump to it.
+    await tester.tap(find.byKey(const Key('audio-queue')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('audio-queue-sheet')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('audio-queue-pick-1')));
+    await tester.pump();
+    expect(state.selection.contains('/storage/emulated/0/Music/chanson-2.mp3'), isTrue);
+    await tester.tap(find.byKey(const ValueKey('audio-queue-1')));
+    await tester.pumpAndSettle();
+    expect(p.opened, [9, 11]);
+    expect(find.byKey(const Key('audio-queue-sheet')), findsNothing);
+
+    // Landscape switches cleanly to the 2-column player + inline queue pane without overflow.
+    tester.view.physicalSize = const Size(844, 390);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('audio-landscape-queue')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('audio-queue-0')));
+    await tester.pumpAndSettle();
+    expect(p.opened, [9, 11, 9]);
+
+    // Compact transfer selection pill toggles the active track.
+    await tester.tap(find.byKey(const Key('media-select')));
+    await tester.pump();
+    expect(state.selection.contains('/storage/emulated/0/Music/chanson.mp3'), isTrue);
+  });
+
   test('#460: formatClock formats media durations compactly', () {
     expect(formatClock(const Duration(seconds: -5)), '0:00');
     expect(formatClock(Duration.zero), '0:00');

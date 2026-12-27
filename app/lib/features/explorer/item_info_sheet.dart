@@ -94,6 +94,7 @@ Future<void> showMediaInfoSheet(BuildContext context, MediaEntry media) {
     path: media.path,
     rows: [
       if (folder.isNotEmpty) (l.infoFolder, folder),
+      if (media.kind == MediaKind.audio && media.artist.isNotEmpty) (l.infoArtist, media.artist),
       if (media.kind == MediaKind.audio && media.album.isNotEmpty) (l.infoAlbum, media.album),
       (l.infoSize, formatBytes(context, media.size)),
       if (media.width > 0 && media.height > 0) (l.infoDimensions, '${media.width} × ${media.height}'),
