@@ -131,16 +131,9 @@ class _GalleryToolbarState extends State<GalleryToolbar> {
             ),
           );
         }
-        // Photos and videos: their albums at the head of the bar (V4f, screen 29).
-        final byAlbum = kind == MediaKind.images || kind == MediaKind.video ? kind : null;
+        // Photos, videos and music: their albums or folders at the head of the bar.
+        final byAlbum = kind;
         if (byAlbum != null && ex.mediaAllowed == true && ex.albums(byAlbum) == null) unawaited(ex.loadAlbums(byAlbum));
-        final String line;
-        if (kind == null) {
-          line = l.onThisDevice;
-        } else {
-          final o = ex.order(kind);
-          line = '${_sortName(l, kind, o.sort)} · ${_direction(l, o)}';
-        }
         return SizedBox(
           height: 44,
           child: Row(
@@ -151,7 +144,7 @@ class _GalleryToolbarState extends State<GalleryToolbar> {
                     ? _AlbumButton(kind: byAlbum, explorer: ex)
                     : Padding(
                         padding: const EdgeInsets.only(left: 6),
-                        child: Text(line, key: const Key('gallery-line'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13)),
+                        child: Text(l.onThisDevice, key: const Key('gallery-line'), maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13)),
                       ),
               ),
               if (kind != null) ...[
@@ -197,8 +190,12 @@ String _direction(AppLocalizations l, MediaOrder o) => switch (o.sort) {
   MediaSort.size => o.descending ? l.orderLargest : l.orderSmallest,
 };
 
-/// How many photos or videos.
-String _countOf(AppLocalizations l, MediaKind kind, int n) => kind == MediaKind.video ? l.albumVideos(n) : l.albumPhotos(n);
+/// How many photos, videos or audio tracks.
+String _countOf(AppLocalizations l, MediaKind kind, int n) => switch (kind) {
+  MediaKind.images => l.albumPhotos(n),
+  MediaKind.video => l.albumVideos(n),
+  MediaKind.audio => l.albumAudio(n),
+};
 
 /// What « Tout » holds: the system's index, which the hidden albums are not part of.
 int _total(List<MediaAlbum> albums) => albums.where((a) => !a.hidden).fold(0, (n, a) => n + a.count);
@@ -286,6 +283,9 @@ class _AlbumSheet extends StatelessWidget {
       builder: (context, _) {
         final albums = explorer.albums(kind) ?? const <MediaAlbum>[];
         final o = explorer.order(kind);
+        final placeholder = kind == MediaKind.audio
+            ? ColoredBox(color: c.chip, child: Center(child: Icon(Icons.music_note_rounded, size: 22, color: c.muted)))
+            : ColoredBox(color: c.chip);
         Widget row(String value, String label, int count, int? cover, {bool hidden = false}) => RadioListTile<String>(
           key: ValueKey('album-$value'),
           value: value,
@@ -297,8 +297,8 @@ class _AlbumSheet extends StatelessWidget {
             child: SizedBox.square(
               dimension: 44,
               child: cover == null
-                  ? ColoredBox(color: c.chip)
-                  : LibraryImage(cacheKey: 'album:${kind.name}:$cover', load: (px) => library.thumbnail(kind, cover, px)),
+                  ? placeholder
+                  : LibraryImage(cacheKey: 'album:${kind.name}:$cover', load: (px) => library.thumbnail(kind, cover, px), placeholder: placeholder),
             ),
           ),
           title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
