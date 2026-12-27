@@ -2677,16 +2677,28 @@ void main() {
     await tester.pumpAndSettle();
 
     final p = players.made.single;
+    expect(find.byKey(const Key('audio-backdrop')), findsOneWidget);
     expect(find.textContaining('MP3'), findsWidgets);
     expect(find.textContaining('1 / 2'), findsOneWidget);
 
-    // Quick ±10 s skip buttons move the player position.
-    await tester.tap(find.byKey(const Key('player-forward-10')));
-    await tester.pump();
+    // Double-tapping the right/left side of the artwork skips +10 s / -10 s, and tapping the wave seeks.
+    final artRect = tester.getRect(find.byKey(const Key('audio-artwork')));
+    await tester.tapAt(Offset(artRect.right - 20, artRect.center.dy));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(Offset(artRect.right - 20, artRect.center.dy));
+    await tester.pumpAndSettle(const Duration(milliseconds: 750));
     expect(p.position, const Duration(seconds: 10));
-    await tester.tap(find.byKey(const Key('player-back-10')));
-    await tester.pump();
+
+    await tester.tapAt(Offset(artRect.left + 20, artRect.center.dy));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(Offset(artRect.left + 20, artRect.center.dy));
+    await tester.pumpAndSettle(const Duration(milliseconds: 750));
     expect(p.position, Duration.zero);
+
+    final seekRect = tester.getRect(find.byKey(const Key('player-seek')));
+    await tester.tapAt(Offset(seekRect.left + seekRect.width * 0.5, seekRect.top + 12));
+    await tester.pumpAndSettle();
+    expect(p.position.inSeconds, closeTo(p.duration.inSeconds ~/ 2, 5));
 
     // File info button opens medXfer's item info sheet.
     await tester.tap(find.byKey(const Key('audio-info')));
