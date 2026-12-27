@@ -380,6 +380,7 @@
   "webShareAddFolder": "Ajouter un dossier",
   "webShareAddSelf": "Partager medXfer",
   "webShareSelfSplit": "Impossible de partager cette installation de medXfer : elle provient du Play Store en plusieurs morceaux et ne s’installerait pas seule sur un autre appareil.",
+  "webShareSelfArm64Only": "APK 64 bits uniquement (arm64-v8a) : il ne s’installera pas sur un téléphone 32 bits (utilisez l’APK universel pour partager vers tous les téléphones).",
   "webShareStepWifi": "Rejoindre le Wi-Fi",
   "webShareStepOpen": "Ouvrir Web Share",
   "webShareNoInternetHint": "Réseau sans Internet : sur le téléphone invité, acceptez « Rester connecté » ou coupez temporairement les données mobiles si le navigateur affiche « site inaccessible ».",

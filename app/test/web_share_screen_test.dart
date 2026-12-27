@@ -475,8 +475,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('medXfer-0.9.0-arm64-v8a.apk'), findsOneWidget);
     expect(find.byKey(const Key('web-share-self-apk-split')), findsNothing);
+    expect(find.byKey(const Key('web-share-self-apk-arm64')), findsOneWidget);
 
+    await tester.scrollUntilVisible(find.byKey(const Key('web-share-start')), 200, scrollable: find.byType(Scrollable).last);
     await tester.ensureVisible(find.byKey(const Key('web-share-start')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('web-share-start')));
     await tester.pumpAndSettle();
     expect(lib.opened.single, [(path: '/data/app/dev.medxfer.app/base.apk', name: 'medXfer-0.9.0-arm64-v8a.apk')]);
@@ -488,7 +491,9 @@ void main() {
     await tester.scrollUntilVisible(find.byKey(const ValueKey('web-share-item-0')), 200, scrollable: find.byType(Scrollable).last);
     await tester.tap(find.descendant(of: find.byKey(const ValueKey('web-share-item-0')), matching: find.byIcon(Icons.close_rounded)));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.byKey(const Key('web-share-self-apk')), 200, scrollable: find.byType(Scrollable).last);
     await tester.ensureVisible(find.byKey(const Key('web-share-self-apk')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('web-share-self-apk')));
     await tester.pumpAndSettle();
     expect(core.calls.last.action, 'web_share_add');
@@ -542,5 +547,47 @@ void main() {
     expect(find.byKey(const Key('web-share-self-apk-split')), findsOneWidget);
     expect(splitState.webShare.draft, isEmpty);
     expect(splitLib.opened, isEmpty);
+  });
+
+  testWidgets('#457: Web Share Wi-Fi card explains 2.4 GHz fallback when Wi-Fi is off and offers 5 GHz switch', (tester) async {
+    final hotspot = _FakeHotspot(
+      const HotspotInfo(
+        ssid: 'AndroidShare_1234',
+        passphrase: 'password1234',
+        address: '10.18.56.84',
+        wifiOff: true,
+      ),
+    );
+    final core = FakeCore()
+      ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57', 'instance': 'medXfer-7810'})]))
+      ..on('web_share_networks', (_) => const FakeAnswer(replies: [CoreEvent('web_share_networks', data: {'networks': []})]));
+    final state = AppState(core: core, folders: const _Folders(), hotspot: hotspot, filePicker: _Picker(), history: MemoryHistoryStore());
+    tester.platformDispatcher.localesTestValue = [const Locale('fr')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MedxferApp(state: state, settings: AppSettings()));
+    await state.start();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('home-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu-browser')));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.byKey(const Key('web-share-make-network')), 200, scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(find.byKey(const Key('web-share-make-network')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('web-share-make-network')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Réseau à 2,4 GHz'), findsOneWidget);
+    expect(find.byKey(const Key('web-share-no-internet-hint')), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const Key('web-share-wifi-on')), 200, scrollable: find.byType(Scrollable).last);
+    expect(find.byKey(const Key('web-share-wifi-on')), findsOneWidget);
+
+    await state.connection.stopHotspot();
+    await tester.pumpAndSettle();
   });
 }

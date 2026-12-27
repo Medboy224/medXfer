@@ -228,14 +228,38 @@ class _WebShareScreenState extends State<WebShareScreen> {
     );
   }
 
+  Widget _arm64Note(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    return Container(
+      key: const Key('web-share-self-apk-arm64'),
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(cardRadius)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 18, color: c.muted),
+          const SizedBox(width: 8),
+          Expanded(child: Text(l.webShareSelfArm64Only, style: TextStyle(color: c.muted, fontSize: 12, height: 1.35))),
+        ],
+      ),
+    );
+  }
+
+  bool get _selfApkArm64Only {
+    final info = _selfApp;
+    return _selfApkOffered && info != null && info.abis.length == 1 && info.abis.first == 'arm64-v8a';
+  }
+
   Widget _wifiCard(BuildContext context, HotspotInfo hotspot, Connection connection) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final ssid = hotspot.ssid ?? '';
     final pass = hotspot.passphrase ?? '';
     final wifiQr = ssid.isNotEmpty ? wifiQrPayload(ssid, pass) : null;
-    final band = hotspot.band;
-    final canSwitchBand = band == WifiBand.ghz5 || connection.hotspotLowBand;
+    final band = hotspot.band ?? (connection.hotspotSlowWifiOff ? WifiBand.ghz24 : null);
+    final canSwitchBand = hotspot.band == WifiBand.ghz5 || connection.hotspotLowBand;
     return _stepCard(
       context,
       key: const Key('web-share-step-wifi'),
@@ -267,12 +291,34 @@ class _WebShareScreenState extends State<WebShareScreen> {
           textAlign: TextAlign.center,
           style: TextStyle(color: c.muted, fontSize: 13),
         ),
-        const SizedBox(height: 6),
-        Text(
-          l.webShareNoInternetHint,
-          textAlign: TextAlign.center,
-          style: TextStyle(color: c.muted, fontSize: 12, height: 1.35),
+        const SizedBox(height: 10),
+        Container(
+          key: const Key('web-share-no-internet-hint'),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: c.background, border: Border.all(color: c.warn), borderRadius: BorderRadius.circular(12)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.signal_cellular_off_rounded, size: 18, color: c.warn),
+              const SizedBox(width: 8),
+              Expanded(child: Text(l.webShareNoInternetHint, style: const TextStyle(fontSize: 12, height: 1.35))),
+            ],
+          ),
         ),
+        if (connection.hotspotSlowWifiOff) ...[
+          const SizedBox(height: 10),
+          Text(l.hotspotWifiOffSlow, style: TextStyle(color: c.muted, fontSize: 12, height: 1.35)),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const Key('web-share-wifi-on'),
+              onPressed: connection.hotspotBusy || _ws.starting ? null : () => unawaited(connection.turnWifiOnForFiveGhz()),
+              icon: const Icon(Icons.wifi_rounded, size: 18),
+              label: Text(l.wifiTurnOn),
+            ),
+          ),
+        ],
         if (canSwitchBand) ...[
           const SizedBox(height: 6),
           SwitchListTile(
@@ -360,6 +406,7 @@ class _WebShareScreenState extends State<WebShareScreen> {
       const SizedBox(height: 8),
       _addButtons(context),
       if (_selfApkSplitWarning) _splitApkWarning(context),
+      if (_selfApkArm64Only) _arm64Note(context),
       const SizedBox(height: 12),
       SwitchListTile(
         key: const Key('web-share-receive'),
@@ -575,6 +622,7 @@ class _WebShareScreenState extends State<WebShareScreen> {
       const SizedBox(height: 6),
       _addButtons(context),
       if (_selfApkSplitWarning) _splitApkWarning(context),
+      if (_selfApkArm64Only) _arm64Note(context),
       if (_ws.error case final error?) Text(_failure(l, error), style: TextStyle(color: c.danger, fontSize: 13)),
       const SizedBox(height: 16),
       // The warning every guest meets: said before it surprises (gate G5).

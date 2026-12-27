@@ -469,6 +469,7 @@
   "webShareAddFolder": "Add a folder",
   "webShareAddSelf": "Share medXfer",
   "webShareSelfSplit": "This medXfer installation cannot be shared as an APK: it was installed in split packages from Play Store and would not install alone on another device.",
+  "webShareSelfArm64Only": "64-bit APK only (arm64-v8a): it will not install on 32-bit phones (use the universal APK to share with any phone).",
   "webShareStepWifi": "Join the Wi-Fi",
   "webShareStepOpen": "Open Web Share",
   "webShareNoInternetHint": "No-Internet network: on the guest phone, tap “Stay connected” or briefly turn off mobile data if the browser says the site is unreachable.",
