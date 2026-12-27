@@ -120,6 +120,7 @@ class _VideoScreenState extends State<VideoScreen> {
     if (_started) return;
     _started = true;
     _state = AppScope.of(context, listen: false).state;
+    scheduleMicrotask(() => unawaited(_state.audio.pause()));
     _player = _state.players.create()..addListener(_changed);
     // The whole screen, as a video player: the system's bars come back with a swipe.
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));

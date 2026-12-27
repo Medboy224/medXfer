@@ -701,4 +701,28 @@ void main() {
     expect(core.calls.firstWhere((c) => c.action == 'web_share_start').payload['paths'], [_file, _folder]);
     expect((state.webShare.session != null, state.webShare.draft.isEmpty), (true, true));
   });
+
+  testWidgets('#461: desktop audio persists in side menu MiniAudioPlayer without overflow', (tester) async {
+    final players = _Players();
+    final core = _core()
+      ..on('set_discoverable', (_) => const FakeAnswer())
+      ..on('trust_list', (_) => const FakeAnswer());
+    final state = await _app(tester, core, files: _media, players: players, openWith: _OpenWith());
+    await tester.tap(find.byKey(const Key('pick-files')));
+    await tester.pumpAndSettle();
+    // _media[3] is the song in the desktop basket.
+    await tester.tap(find.byKey(const ValueKey('basket-open-3')));
+    await tester.pumpAndSettle();
+    expect(state.audio.playing, isTrue);
+
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pumpAndSettle();
+    expect(state.audio.playing, isTrue);
+    expect(find.byKey(const Key('mini-audio-player')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('mini-audio-close')));
+    await tester.pumpAndSettle();
+    expect(state.audio.active, isFalse);
+    expect(find.byKey(const Key('mini-audio-player')), findsNothing);
+  });
 }

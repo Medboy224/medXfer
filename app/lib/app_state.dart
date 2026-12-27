@@ -3,6 +3,7 @@
 /// Plain ChangeNotifier (decision J4: no state library).
 library;
 
+import 'media/audio_controller.dart';
 import 'media/media_player.dart';
 import 'media/pdf_document.dart';
 import 'media/resume_points.dart';
@@ -211,6 +212,9 @@ class AppState extends ChangeNotifier {
   final MediaPlayers players;
   final OpenWith openWith;
 
+  /// Persistent background audio playback shared between MusicScreen and the mini-player (#461).
+  late final AudioController audio = AudioController(players: players, library: library);
+
   /// The brightness and the media volume the video player's gestures change.
   final ScreenControls screen;
 
@@ -272,6 +276,7 @@ class AppState extends ChangeNotifier {
   /// wakes its event reader (B9). A reader left waiting keeps the process alive, without a
   /// window, holding the core's port. At most [wait]: the window closes anyway.
   Future<void> shutdown({Duration wait = const Duration(seconds: 3)}) async {
+    await audio.stop().timeout(wait, onTimeout: () {}).catchError((Object _) {});
     await bleLink.stop().timeout(wait, onTimeout: () {}).catchError((Object _) {});
     // A network this computer made stops with the app: NetworkManager would keep it (WP-C.2).
     await connection.stopHotspot().timeout(wait, onTimeout: () {}).catchError((Object _) {});
@@ -325,6 +330,7 @@ class AppState extends ChangeNotifier {
     firewall.dispose();
     keeper.dispose();
     explorer.dispose();
+    audio.dispose();
     selection.dispose();
     transfers.dispose();
     dev.dispose();

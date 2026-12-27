@@ -2427,5 +2427,5 @@ class _OpenButton extends StatelessWidget {
   }
 }
 
-/// Bottom clearance below explorer lists so the last item scrolls above the floating bar even unfolded.
-double bottomRoom(BuildContext context) => MediaQuery.paddingOf(context).bottom + 84;
+/// Bottom clearance below explorer lists so the last item scrolls above the floating bar (and mini-player).
+double bottomRoom(BuildContext context) => MediaQuery.paddingOf(context).bottom + (AppScope.of(context, listen: false).state.audio.active ? 148 : 84);

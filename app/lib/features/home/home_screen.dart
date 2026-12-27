@@ -31,6 +31,7 @@ import '../history/history_tab.dart';
 import '../settings/settings_screen.dart';
 import '../transfer/transfer_screen.dart';
 import '../trusted/trusted_screen.dart';
+import '../viewer/music_screen.dart' show MiniAudioPlayer;
 import '../webshare/web_share_screen.dart';
 import 'connection_sheet.dart';
 
@@ -625,24 +626,30 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
         ),
       ),
       bottomNavigationBar: ListenableBuilder(
-        listenable: Listenable.merge([state.connection, state.transfers, state.selection]),
+        listenable: Listenable.merge([state.connection, state.transfers, state.selection, state.audio]),
         builder: (context, _) {
           final a = state.transfers.active;
-          final keep = !state.selection.isEmpty || (a != null && a.stage != Stage.done) || state.connection.session != null;
+          final keep = !state.selection.isEmpty || (a != null && a.stage != Stage.done) || state.connection.session != null || state.audio.active;
           // Kept out of _foldedN's builder so folding glides the cached GPU layer without rebuilding or re-blurring.
-          final barCard = RepaintBoundary(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: DecoratedBox(
-                key: const Key('bottom-bar'),
-                decoration: BoxDecoration(
-                  color: c.section,
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [BoxShadow(color: c.shadow, blurRadius: 16, offset: const Offset(0, 6))],
+          final barCard = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const MiniAudioPlayer(),
+              RepaintBoundary(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                  child: DecoratedBox(
+                    key: const Key('bottom-bar'),
+                    decoration: BoxDecoration(
+                      color: c.section,
+                      borderRadius: BorderRadius.circular(18),
+                      boxShadow: [BoxShadow(color: c.shadow, blurRadius: 16, offset: const Offset(0, 6))],
+                    ),
+                    child: Padding(padding: const EdgeInsets.all(4), child: HomeScreen._bar(context)),
+                  ),
                 ),
-                child: Padding(padding: const EdgeInsets.all(4), child: HomeScreen._bar(context)),
               ),
-            ),
+            ],
           );
           return ValueListenableBuilder<bool>(
             valueListenable: _foldedN,
