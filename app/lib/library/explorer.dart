@@ -238,11 +238,18 @@ class Explorer extends ChangeNotifier {
 
   String? get dirError => _dirError;
 
+  Stopwatch? _appsClock;
+  int _appsIconsDone = 0;
+
   Future<void> loadApps() async {
     if (_apps != null || _appsLoading) return;
     _appsLoading = true;
+    final clock = kProfileMode ? (Stopwatch()..start()) : null;
+    _appsClock = clock;
+    _appsIconsDone = 0;
     try {
       _apps = await library.apps();
+      if (clock != null) debugPrint('perf: apps list ${clock.elapsedMilliseconds} ms (${_apps?.length ?? 0} apps)');
     } finally {
       _appsLoading = false;
       notifyListeners();
@@ -422,6 +429,12 @@ class Explorer extends ChangeNotifier {
             _pending.remove(job.key);
             _running--;
             if (low) _runningLow--;
+            if (kProfileMode && bytes != null && job.key.startsWith('app:') && _appsClock != null) {
+              _appsIconsDone++;
+              if (_appsIconsDone == 1 || _appsIconsDone == 12 || _appsIconsDone == 20) {
+                debugPrint('perf: apps icons $_appsIconsDone ready at ${_appsClock!.elapsedMilliseconds} ms');
+              }
+            }
             job.done.complete(bytes);
             _pump();
           });
@@ -531,7 +544,15 @@ class Explorer extends ChangeNotifier {
     if (before == null || _appsLoading || _disposed) return false;
     final apps = await library.apps();
     if (!identical(_apps, before)) return false;
-    if (_same(apps, before, (a, b) => a.package == b.package && a.label == b.label && a.size == b.size)) return false;
+    if (_same(apps, before, (a, b) => a.package == b.package && a.label == b.label && a.size == b.size && a.path == b.path && a.split == b.split)) return false;
+    final oldByPkg = {for (final a in before) a.package: a};
+    for (final a in apps) {
+      final prev = oldByPkg[a.package];
+      if (prev != null && (prev.path != a.path || prev.size != a.size)) {
+        final evicted = _images.remove('app:${a.package}');
+        if (evicted != null) _bytes -= evicted.length;
+      }
+    }
     _apps = apps;
     return true;
   }

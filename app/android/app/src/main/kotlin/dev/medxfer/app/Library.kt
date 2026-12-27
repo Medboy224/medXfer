@@ -59,6 +59,13 @@ class Library(private val activity: Activity) {
     }
 
     private var observer: ContentObserver? = null
+    @Volatile private var onChanged: (() -> Unit)? = null
+    private val appsCacheFile by lazy { File(activity.cacheDir, "apps-v1.tsv") }
+    private val appIconDir by lazy { File(activity.cacheDir, "app-icons").apply { mkdirs() } }
+    private val appIconWrites = java.util.concurrent.atomic.AtomicInteger(0)
+    private val appStamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val coldAppsServed = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var freshAppsReady: List<CachedApp>? = null
 
     /**
      * The device's content changed (a photo taken, a file added, one deleted): [changed] tells
@@ -67,6 +74,7 @@ class Library(private val activity: Activity) {
      * 1 s after the last.
      */
     fun watch(changed: () -> Unit) {
+        onChanged = changed
         if (observer != null) return
         val handler = Handler(Looper.getMainLooper())
         val fire = Runnable { changed() }
@@ -86,43 +94,110 @@ class Library(private val activity: Activity) {
     }
 
     fun unwatch() {
+        onChanged = null
         observer?.let { activity.contentResolver.unregisterContentObserver(it) }
         observer = null
     }
 
-    /** The apps of the home screen (a <queries> on the launcher intent, no QUERY_ALL_PACKAGES). */
-    fun apps(done: (List<Map<String, Any>>?, String?) -> Unit) = later({
+    /**
+     * Launcher apps (using <queries>, no QUERY_ALL_PACKAGES). On cold start, serves the disk
+     * cache immediately and runs a silent background scan to notify Dart if anything changed (#458).
+     */
+    fun apps(done: (List<Map<String, Any>>?, String?) -> Unit) = laterOn(thumbWorker, {
+        val ready = freshAppsReady
+        if (ready != null) {
+            freshAppsReady = null
+            updateAppStamps(ready)
+            return@laterOn ready.map { it.toChannelMap() }
+        }
+        if (coldAppsServed.compareAndSet(false, true)) {
+            val cached = readAppCache(appsCacheFile)
+            if (!cached.isNullOrEmpty()) {
+                updateAppStamps(cached)
+                later({
+                    val fresh = scanAppsFresh()
+                    writeAppCache(appsCacheFile, fresh)
+                    updateAppStamps(fresh)
+                    if (!sameAppCache(fresh, cached)) {
+                        freshAppsReady = fresh
+                        activity.runOnUiThread { onChanged?.invoke() }
+                    }
+                }) { _, _ -> }
+                return@laterOn cached.map { it.toChannelMap() }
+            }
+        }
+        val fresh = scanAppsFresh()
+        updateAppStamps(fresh)
+        writeAppCache(appsCacheFile, fresh)
+        fresh.map { it.toChannelMap() }
+    }, done)
+
+    private fun updateAppStamps(apps: List<CachedApp>) {
+        for (a in apps) appStamps[a.pkg] = a.modifiedMs
+    }
+
+    private fun scanAppsFresh(): List<CachedApp> {
         val pm = activity.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val seen = mutableSetOf<String>()
-        pm.queryIntentActivities(launcher, 0).mapNotNull { ri ->
-            val info = ri.activityInfo.applicationInfo
-            if (info.packageName == activity.packageName || !seen.add(info.packageName)) return@mapNotNull null
-            val apk = File(info.sourceDir)
-            mapOf(
-                "package" to info.packageName,
-                "label" to ri.loadLabel(pm).toString(),
-                "path" to apk.absolutePath,
-                "size" to apk.length(),
-                // Installed in several pieces (Play's splits): the base alone does not install.
-                "split" to (info.splitSourceDirs?.isNotEmpty() == true),
-            )
-        }.sortedBy { (it["label"] as String).lowercase() }
-    }, done)
+        val unique = pm.queryIntentActivities(launcher, 0).filter { ri ->
+            val pkg = ri.activityInfo.applicationInfo.packageName
+            pkg != activity.packageName && seen.add(pkg)
+        }
+        // Load labels and APK stats in parallel so even an uncached first launch finishes quickly.
+        return unique.parallelStream().map { ri ->
+            try {
+                val info = ri.activityInfo.applicationInfo
+                val apk = File(info.sourceDir)
+                CachedApp(
+                    pkg = info.packageName,
+                    label = ri.loadLabel(pm).toString(),
+                    path = apk.absolutePath,
+                    size = apk.length(),
+                    // Installed in several pieces (Play's splits): the base alone does not install.
+                    split = info.splitSourceDirs?.isNotEmpty() == true,
+                    modifiedMs = apk.lastModified(),
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }.collect(java.util.stream.Collectors.toList()).filterNotNull().sortedBy { it.label.lowercase() }
+    }
 
-    /** An app's icon as PNG, size × size pixels. */
-    fun appIcon(pkg: String, size: Int, done: (ByteArray?, String?) -> Unit) = later({
+    private fun apkStamp(pkg: String): Long = try {
+        val info = activity.packageManager.getApplicationInfo(pkg, 0)
+        File(info.sourceDir).lastModified().also { appStamps[pkg] = it }
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** An app's icon cached on disk as lossless/lossy WebP with alpha, decoded on [thumbWorker] (#458). */
+    fun appIcon(pkg: String, size: Int, done: (ByteArray?, String?) -> Unit) = laterOn(thumbWorker, {
+        val px = size.coerceIn(16, 512)
+        val stamp = appStamps[pkg] ?: apkStamp(pkg)
+        if (stamp > 0L) {
+            readAppIconCache(appIconDir, pkg, stamp, px)?.let { return@laterOn it }
+        }
         val drawable = activity.packageManager.getApplicationIcon(pkg)
-        val bitmap = if (drawable is BitmapDrawable && drawable.bitmap.width == size) drawable.bitmap else
-            Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { b ->
+        val owned = !(drawable is BitmapDrawable && drawable.bitmap.width == px && drawable.bitmap.height == px)
+        val bitmap = if (!owned) (drawable as BitmapDrawable).bitmap else
+            Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
                 val c = Canvas(b)
-                drawable.setBounds(0, 0, size, size)
+                drawable.setBounds(0, 0, px, px)
                 drawable.draw(c)
             }
-        ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            out.toByteArray()
+        val bytes = try {
+            ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 90, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (owned) bitmap.recycle()
         }
+        if (stamp > 0L) {
+            writeAppIconCache(appIconDir, pkg, stamp, px, bytes, appIconWrites, APP_ICON_MAX_BYTES)
+        }
+        bytes
     }, done)
 
     private fun drawablePng(drawable: android.graphics.drawable.Drawable, size: Int): ByteArray {
@@ -733,6 +808,9 @@ class Library(private val activity: Activity) {
     companion object {
         /** The sharp thumbnails kept on the disk: some 2,000 photos at a mosaic row's height. */
         const val sharpMaxBytes = 300L * 1024 * 1024
+
+        /** Disk cap for cached launcher app icons (#458). */
+        private const val APP_ICON_MAX_BYTES = 20L * 1024 * 1024
 
         /** The paths of the media outside MediaStore given to Dart, by their id ([outsideId]). */
         private val outside = java.util.concurrent.ConcurrentHashMap<Long, String>()

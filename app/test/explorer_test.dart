@@ -144,15 +144,24 @@ class _Library implements Library {
   /// keyed by its folder's path.
   final hidden = <MediaKind, List<MediaEntry>>{};
 
+  /// Optional override list of apps and appIcon call counter for #458 refresh tests.
+  List<AppEntry>? customApps;
+  int appIconCalls = 0;
+
   @override
   bool get supported => true;
   @override
-  Future<List<AppEntry>> apps() async => const [
-    AppEntry(package: 'org.notes', label: 'Notes', path: '/data/app/org.notes/base.apk', size: 4 << 20),
-    AppEntry(package: 'com.maps', label: 'Cartes', path: '/data/app/com.maps/base.apk', size: 30 << 20, split: true),
-  ];
+  Future<List<AppEntry>> apps() async =>
+      customApps ??
+      const [
+        AppEntry(package: 'org.notes', label: 'Notes', path: '/data/app/org.notes/base.apk', size: 4 << 20),
+        AppEntry(package: 'com.maps', label: 'Cartes', path: '/data/app/com.maps/base.apk', size: 30 << 20, split: true),
+      ];
   @override
-  Future<Uint8List?> appIcon(String package, int size) async => null;
+  Future<Uint8List?> appIcon(String package, int size) async {
+    appIconCalls++;
+    return thumbs ? Uint8List.fromList(_png) : null;
+  }
   /// Folder key used for grouping/filtering: audio uses parent folder (matching MediaStore BUCKET_DISPLAY_NAME).
   static String _bucketOf(MediaEntry m) {
     if (m.kind != MediaKind.audio) return m.album;
@@ -2860,6 +2869,29 @@ void main() {
     expect(state.explorer.dir, '/storage/emulated/0/DCIM');
     expect(state.explorer.highlightedPath, isNull);
     expect(state.explorer.entries?.map((e) => e.name), contains('known.jpg'));
+  });
+
+  testWidgets('#458: background apps refresh updates list and evicts cached icon when an app APK changes', (tester) async {
+    final library = _Library(thumbs: true)
+      ..customApps = const [
+        AppEntry(package: 'org.notes', label: 'Notes', path: '/data/app/v1/org.notes/base.apk', size: 4 << 20),
+      ];
+    final (_, state) = await _app(tester, library);
+    expect(find.text('Notes'), findsOneWidget);
+    expect(state.explorer.cached('app:org.notes'), isNotNull);
+    final beforeIcons = library.appIconCalls;
+
+    // Silent background reconciliation reports an updated APK path + a newly installed app.
+    library.customApps = const [
+      AppEntry(package: 'org.notes', label: 'Notes', path: '/data/app/v2/org.notes/base.apk', size: 5 << 20),
+      AppEntry(package: 'org.calc', label: 'Calcul', path: '/data/app/v1/org.calc/base.apk', size: 2 << 20),
+    ];
+    library.changed.add(null);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Calcul'), findsOneWidget);
+    expect(find.text('5 Mo'), findsOneWidget);
+    expect(library.appIconCalls, greaterThan(beforeIcons), reason: 'updated APK evicted stale in-memory icon and new app loaded its icon');
   });
 
   test('the plan: descriptors without folders, paths with them, never apps with folders', () {
