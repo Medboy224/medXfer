@@ -1,0 +1,43 @@
+# #460 (Lot 4) : fluidité de l'action bar (Galaxy A57, profile AOT)
+
+Appareil : Samsung Galaxy A57 (ARM64, écran 1080x2340 120 Hz, Impeller Vulkan, build `profile` AOT)
+Issue : #460
+Protocole reproductible (identique avant et après, onglet Photos au premier plan) :
+1. Positionnement dans la grille : 1 glissement vers le haut (`540 1600 -> 540 900` en 300 ms), pause 0,6 s, remise à zéro `logcat`.
+2. 12 cycles consécutifs repli + dépliage : glissement haut `540 1400 -> 540 1050` (450 ms, pause 0,15 s) puis glissement bas `540 950 -> 540 1650` (300 ms, pause 0,15 s).
+3. Relevé des fenêtres `FrameStats` (`lib/perf.dart`, 2 s chacune) dans `logcat`.
+
+## Résumé comparatif (7 fenêtres `FrameStats`)
+
+| Métrique | Avant (`main` `af1fbe7`) | Après (`perf/home-action-bar`) | Écart |
+|---|---|---|---|
+| Frames > 16,7 ms (total sur 7 fenêtres) | 68 (1, 0, 12, 12, 12, 13, 18) | 2 (0, 2, 0, 0, 0, 0, 0) | −97 % |
+| Débit en dessin (fenêtres actives) | 108–112 /s | 116–118 /s | +6 /s |
+| `build p90` | 1,6–2,0 ms | 0,7–0,8 ms | −60 % |
+| `raster p90` | 2,5–10,2 ms | 2,4–4,1 ms | −60 % au pire |
+| `total p90` | 5,4–15,2 ms | 4,2–6,0 ms | −61 % au pire |
+| Frame `max` (pire fenêtre) | 39,8 ms (pic build 11,0 ms, raster 19,5 ms) | 19,3 ms (11,6–13,8 ms sur les 5 fenêtres suivantes) | −52 % |
+
+## Avant (`main` `af1fbe7` — `SizeTransition` + `setState` global dans `_foldMoved`)
+
+```text
+12-27 14:57:26.949 perf: 168 frames in 2.1 s (80/s while drawing), over 16.7 ms: 1, over 100 ms: 0, build p90 1.6 ms, raster p90 2.5 ms, total p90 5.4 ms, max 18.0 ms (build 0.6, raster 1.5, waiting 15.7), longest gap 550.0 ms
+12-27 14:57:29.010 perf: 229 frames in 2.1 s (111/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 2.0 ms, raster p90 3.7 ms, total p90 6.6 ms, max 15.1 ms (build 11.0, raster 3.3, waiting 0.6), longest gap 58.5 ms
+12-27 14:57:31.098 perf: 225 frames in 2.1 s (108/s while drawing), over 16.7 ms: 12, over 100 ms: 0, build p90 1.9 ms, raster p90 4.3 ms, total p90 8.5 ms, max 39.1 ms (build 1.7, raster 16.8, waiting 1.6), longest gap 41.7 ms
+12-27 14:57:33.116 perf: 226 frames in 2.0 s (112/s while drawing), over 16.7 ms: 12, over 100 ms: 0, build p90 1.6 ms, raster p90 7.0 ms, total p90 13.6 ms, max 39.8 ms (build 2.0, raster 16.7, waiting 0.5), longest gap 33.3 ms
+12-27 14:57:35.223 perf: 235 frames in 2.1 s (112/s while drawing), over 16.7 ms: 12, over 100 ms: 0, build p90 1.9 ms, raster p90 9.1 ms, total p90 14.2 ms, max 26.0 ms (build 2.2, raster 11.8, waiting 0.5), longest gap 41.7 ms
+12-27 14:57:37.329 perf: 235 frames in 2.1 s (112/s while drawing), over 16.7 ms: 13, over 100 ms: 0, build p90 1.7 ms, raster p90 8.7 ms, total p90 12.3 ms, max 35.6 ms (build 1.6, raster 18.6, waiting 0.6), longest gap 33.3 ms
+12-27 14:57:39.357 perf: 227 frames in 2.0 s (112/s while drawing), over 16.7 ms: 18, over 100 ms: 0, build p90 1.9 ms, raster p90 10.2 ms, total p90 15.2 ms, max 26.1 ms (build 0.7, raster 19.5, waiting 0.8), longest gap 33.4 ms
+```
+
+## Après (`perf/home-action-bar` — `OverflowBox` + `Transform.translate` + `ValueNotifier` + `RepaintBoundary`)
+
+```text
+12-27 15:32:03.087 perf: 148 frames in 2.0 s (74/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.7 ms, raster p90 2.4 ms, total p90 4.2 ms, max 9.0 ms (build 5.9, raster 2.2, waiting 0.6), longest gap 664.0 ms
+12-27 15:32:05.136 perf: 241 frames in 2.0 s (118/s while drawing), over 16.7 ms: 2, over 100 ms: 0, build p90 0.8 ms, raster p90 3.8 ms, total p90 5.9 ms, max 19.3 ms (build 0.5, raster 18.1, waiting 0.5), longest gap 33.2 ms
+12-27 15:32:07.187 perf: 238 frames in 2.0 s (116/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.7 ms, raster p90 4.1 ms, total p90 6.0 ms, max 13.8 ms (build 0.6, raster 10.7, waiting 2.4), longest gap 41.5 ms
+12-27 15:32:09.274 perf: 245 frames in 2.1 s (118/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.8 ms, raster p90 4.0 ms, total p90 5.8 ms, max 12.1 ms (build 0.8, raster 9.9, waiting 1.1), longest gap 33.2 ms
+12-27 15:32:11.314 perf: 240 frames in 2.0 s (118/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.7 ms, raster p90 3.6 ms, total p90 5.3 ms, max 11.6 ms (build 0.5, raster 10.3, waiting 0.6), longest gap 41.6 ms
+12-27 15:32:13.365 perf: 242 frames in 2.0 s (118/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.7 ms, raster p90 4.0 ms, total p90 6.0 ms, max 13.6 ms (build 0.8, raster 11.4, waiting 1.0), longest gap 49.8 ms
+12-27 15:32:15.425 perf: 242 frames in 2.1 s (118/s while drawing), over 16.7 ms: 0, over 100 ms: 0, build p90 0.8 ms, raster p90 3.9 ms, total p90 5.8 ms, max 12.6 ms (build 0.6, raster 10.6, waiting 1.2), longest gap 33.2 ms
+```

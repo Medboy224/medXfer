@@ -37,6 +37,9 @@ import 'connection_sheet.dart';
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
+  /// Fixed height of the folding header line above the tab bar.
+  static const topLineHeight = _TopLine.height;
+
   @override
   Widget build(BuildContext context) => const DefaultTabController(length: 6, initialIndex: 1, child: _HomeFrame());
 
@@ -210,17 +213,15 @@ class _FoldingBehavior extends MaterialScrollBehavior {
 }
 
 class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMixin {
-  bool _folded = false;
+  final _foldedN = ValueNotifier<bool>(false);
+  final _topHiddenN = ValueNotifier<bool>(false);
 
-  // The top line and the toolbar fold with the finger, pixel for pixel: slowly with a slow
-  // scroll, back as it scrolls the other way; the finger lifted, it ends its move by itself, to
-  // the nearer of shown or folded (real tests of 22 November 2026: folded at once whatever the
-  // scroll, then left half way). The top line only: the tabs and the gallery's toolbar always
-  // show. 0 shown, 1 folded; its size follows without a rebuild ([SizeTransition]).
+  // 0 shown, 1 folded: drives a GPU Transform.translate over a constant-height OverflowBox so
+  // folding never resizes or relays out the explorer grids underneath (#460).
   late final AnimationController _fold = AnimationController(vsync: this)..addListener(_foldMoved);
-  late final Animation<double> _shown = ReverseAnimation(_fold);
-  final _topKey = GlobalKey();
   bool _dragging = false;
+  TabController? _tabs;
+  int _lastTab = 1;
 
   // Back on the screen: what the device holds may have changed meanwhile (a photo taken in
   // another app, a file downloaded); the explorer reads it again (22 November 2026).
@@ -254,10 +255,34 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
     unawaited(state.library.prepareSharp(height: size?.height ?? 0, width: size?.width ?? 0, on: on).catchError((Object _) {}));
   }
 
+  void _onTabChanged() {
+    final tabs = _tabs;
+    if (tabs == null || tabs.index == _lastTab) return;
+    _lastTab = tabs.index;
+    _down = 0;
+    _recent.clear();
+    _revealing = false;
+    if (_fold.value <= 0) return;
+    if (MediaQuery.of(context).disableAnimations) {
+      _fold.value = 0;
+    } else {
+      unawaited(_fold.animateTo(0, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic));
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _sharpSize = sharpSize(context);
+    final tabs = DefaultTabController.maybeOf(context);
+    if (!identical(tabs, _tabs)) {
+      _tabs?.removeListener(_onTabChanged);
+      _tabs = tabs;
+      if (tabs != null) {
+        _lastTab = tabs.index;
+        tabs.addListener(_onTabChanged);
+      }
+    }
     final state = AppScope.of(context, listen: false).state;
     if (!identical(state, _watched)) {
       _watched?.transfers.removeListener(_prepare);
@@ -370,15 +395,17 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
     }
   }
 
-  /// The bottom bar: hidden past 70 % of the fold, back under 30 %: a fold near half way does
-  /// not make it blink.
+  /// Updates bottom-bar and top-line visibility without rebuilding the home scaffold (#460).
   void _foldMoved() {
-    final folded = _folded ? _fold.value > 0.3 : _fold.value > 0.7;
-    if (folded != _folded) setState(() => _folded = folded);
+    final v = _fold.value;
+    final folded = _foldedN.value ? v > 0.3 : v > 0.7;
+    if (folded != _foldedN.value) _foldedN.value = folded;
+    final topHidden = v >= 0.99;
+    if (topHidden != _topHiddenN.value) _topHiddenN.value = topHidden;
   }
 
-  /// The finger lifted (a drag ended, or the list went on by itself): the fold ends its move,
-  /// in 0.12 s, to the nearer end.
+  /// The finger lifted (a drag ended, or the list went on by itself): the fold ends its move
+  /// smoothly to the end matching the last movement direction.
   bool _scrolled(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     final drag = (n is ScrollUpdateNotification && n.dragDetails != null) || (n is OverscrollNotification && n.dragDetails != null);
@@ -389,11 +416,14 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
     final lifted = n is ScrollEndNotification || (n is ScrollUpdateNotification && n.dragDetails == null);
     if (_dragging && lifted) {
       _dragging = false;
-      // It ends the way the finger last moved it: begun to come back, it comes back; folding,
-      // it folds (to the nearer end, it came back then left again, 22 November 2026).
       final v = _fold.value;
       if (v > 0 && v < 1 && !explorerPinching.value) {
-        unawaited(_fold.animateTo(_revealing ? 0 : 1, duration: const Duration(milliseconds: 120), curve: Curves.easeOut));
+        final goal = _revealing ? 0.0 : 1.0;
+        if (MediaQuery.of(context).disableAnimations) {
+          _fold.value = goal;
+        } else {
+          unawaited(_fold.animateTo(goal, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic));
+        }
       }
       // Each gesture counts afresh: two slow scrolls do not add up to a long one.
       _down = 0;
@@ -406,15 +436,18 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
   @override
   void dispose() {
     if (_frame == this) _frame = null;
+    _tabs?.removeListener(_onTabChanged);
     _watched?.transfers.removeListener(_prepare);
     _watched?.explorer.removeListener(_prepare);
     _life.dispose();
     _fold.dispose();
+    _foldedN.dispose();
+    _topHiddenN.dispose();
     super.dispose();
   }
 
-  /// The folding part's height, as laid out at full size.
-  double get _foldable => (_topKey.currentContext?.findRenderObject() as RenderBox?)?.size.height ?? 0;
+  /// The folding part's constant height, avoiding a RenderBox lookup on every touch event.
+  double get _foldable => _TopLine.height;
 
   /// How far the finger goes down, scrolling the list back, before the bars come back: folded,
   /// they leave more room, and came back at the least move (real test of 22 November 2026).
@@ -506,62 +539,88 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
             onPaths: (paths) => unawaited(AppScope.of(context, listen: false).state.transfers.send(paths)),
             child: child!,
           ),
-          child: Column(
-            children: [
-              SizeTransition(
-                sizeFactor: _shown,
-                alignment: Alignment.bottomCenter, // folding up: its bottom stays last
-                child: KeyedSubtree(key: _topKey, child: const _TopLine()),
-              ),
-              TabBar(
-                isScrollable: true,
-                padding: const EdgeInsets.fromLTRB(7, 2, 7, 4),
-                labelPadding: const EdgeInsets.symmetric(horizontal: 15),
-                indicatorPadding: const EdgeInsets.symmetric(horizontal: 3),
-                tabs: [
-                  for (final (label, icon) in tabs)
-                    Tab(
-                      height: 40,
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 16), const SizedBox(width: 6), Text(label)]),
-                    ),
-                ],
-              ),
-              const _CoreLine(),
-              const _SessionBanner(),
-              WebShareBanner(onOpen: () => HomeScreen._open(context, const WebShareScreen())),
-              const GalleryToolbar(), // always shown: search, sort, layout at hand
-              Expanded(
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _scrolled,
-                  child: ScrollConfiguration(
-                  behavior: const _FoldingBehavior(),
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: explorerPinching,
-                    builder: (context, pinching, child) => TabBarView(
-                    physics: pinching ? const NeverScrollableScrollPhysics() : null,
-                    children: [
-                      const HistoryTab(),
-                      if (state.library.supported) ...[
-                        const AppsTab(),
-                        const MediaGridTab(kind: MediaKind.images),
-                        const MediaGridTab(kind: MediaKind.video),
-                        const MusicTab(),
-                        FilesTab(onSystemPicker: () => unawaited(HomeScreen._sendPicked(context))),
-                      ] else
-                        for (final _ in tabs.skip(1))
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(32),
-                              child: Text(l.desktopTabs, textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+          child: LayoutBuilder(
+            builder: (context, constraints) => ClipRect(
+              child: AnimatedBuilder(
+                animation: _fold,
+                builder: (context, child) => Transform.translate(
+                  key: const Key('home-fold'),
+                  offset: Offset(0, -_TopLine.height * _fold.value),
+                  child: child,
+                ),
+                child: RepaintBoundary(
+                  child: OverflowBox(
+                    alignment: Alignment.topCenter,
+                    minWidth: constraints.maxWidth,
+                    maxWidth: constraints.maxWidth,
+                    minHeight: constraints.maxHeight + _TopLine.height,
+                    maxHeight: constraints.maxHeight + _TopLine.height,
+                    child: Column(
+                      children: [
+                        ValueListenableBuilder<bool>(
+                          valueListenable: _topHiddenN,
+                          builder: (_, hidden, child) => ExcludeSemantics(
+                            excluding: hidden,
+                            child: IgnorePointer(ignoring: hidden, child: child),
+                          ),
+                          child: const _TopLine(),
+                        ),
+                        TabBar(
+                          isScrollable: true,
+                          padding: const EdgeInsets.fromLTRB(7, 2, 7, 4),
+                          labelPadding: const EdgeInsets.symmetric(horizontal: 15),
+                          indicatorPadding: const EdgeInsets.symmetric(horizontal: 3),
+                          tabs: [
+                            for (final (label, icon) in tabs)
+                              Tab(
+                                height: 40,
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(icon, size: 16), const SizedBox(width: 6), Text(label)]),
+                              ),
+                          ],
+                        ),
+                        const _CoreLine(),
+                        const _SessionBanner(),
+                        WebShareBanner(onOpen: () => HomeScreen._open(context, const WebShareScreen())),
+                        const GalleryToolbar(), // always shown: search, sort, layout at hand
+                        Expanded(
+                          child: RepaintBoundary(
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: _scrolled,
+                              child: ScrollConfiguration(
+                                behavior: const _FoldingBehavior(),
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: explorerPinching,
+                                  builder: (context, pinching, child) => TabBarView(
+                                    physics: pinching ? const NeverScrollableScrollPhysics() : null,
+                                    children: [
+                                      const HistoryTab(),
+                                      if (state.library.supported) ...[
+                                        const AppsTab(),
+                                        const MediaGridTab(kind: MediaKind.images),
+                                        const MediaGridTab(kind: MediaKind.video),
+                                        const MusicTab(),
+                                        FilesTab(onSystemPicker: () => unawaited(HomeScreen._sendPicked(context))),
+                                      ] else
+                                        for (final _ in tabs.skip(1))
+                                          Center(
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(32),
+                                              child: Text(l.desktopTabs, textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+                                            ),
+                                          ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                    ],
+                        ),
+                      ],
+                    ),
                   ),
-                  ),
-                ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -570,32 +629,39 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
         builder: (context, _) {
           final a = state.transfers.active;
           final keep = !state.selection.isEmpty || (a != null && a.stage != Stage.done) || state.connection.session != null;
-          final hidden = _folded && !keep;
-          return SafeArea(
-            child: AnimatedSlide(
-              offset: hidden ? const Offset(0, 1.6) : Offset.zero,
-              duration: motion,
-              curve: Curves.easeOutCubic,
-              child: AnimatedOpacity(
-                opacity: hidden ? 0 : 1,
-                duration: motion,
-                child: IgnorePointer(
-                  ignoring: hidden,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                    child: DecoratedBox(
-                      key: const Key('bottom-bar'),
-                      decoration: BoxDecoration(
-                        color: c.section,
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: [BoxShadow(color: c.shadow, blurRadius: 24, offset: const Offset(0, 8))],
-                      ),
-                      child: Padding(padding: const EdgeInsets.all(4), child: HomeScreen._bar(context)),
-                    ),
-                  ),
+          // Kept out of _foldedN's builder so folding glides the cached GPU layer without rebuilding or re-blurring.
+          final barCard = RepaintBoundary(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              child: DecoratedBox(
+                key: const Key('bottom-bar'),
+                decoration: BoxDecoration(
+                  color: c.section,
+                  borderRadius: BorderRadius.circular(18),
+                  boxShadow: [BoxShadow(color: c.shadow, blurRadius: 16, offset: const Offset(0, 6))],
                 ),
+                child: Padding(padding: const EdgeInsets.all(4), child: HomeScreen._bar(context)),
               ),
             ),
+          );
+          return ValueListenableBuilder<bool>(
+            valueListenable: _foldedN,
+            child: barCard,
+            builder: (context, folded, child) {
+              final hidden = folded && !keep;
+              return SafeArea(
+                child: AnimatedSlide(
+                  offset: hidden ? const Offset(0, 1.6) : Offset.zero,
+                  duration: motion,
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedOpacity(
+                    opacity: hidden ? 0 : 1,
+                    duration: motion,
+                    child: IgnorePointer(ignoring: hidden, child: child),
+                  ),
+                ),
+              );
+            },
           );
         },
       ),
@@ -608,12 +674,14 @@ class _HomeFrameState extends State<_HomeFrame> with SingleTickerProviderStateMi
 class _TopLine extends StatelessWidget {
   const _TopLine();
 
+  static const height = 48.0;
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     return SizedBox(
-      height: 48,
+      height: height,
       child: Row(
         children: [
           const SizedBox(width: 14),
