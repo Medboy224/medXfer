@@ -75,6 +75,10 @@ class Explorer extends ChangeNotifier {
   String? _dir;
   List<FileEntry>? _entries;
   String? _dirError;
+  bool _dirLoading = false;
+  int _dirRequest = 0;
+  String? _highlightedPath;
+  int _highlightEpoch = 0;
 
   final _images = <String, Uint8List>{}; // ordered: the most recent last
   final _sharpImages = <String, Uint8List>{}; // separate LRU so heavy sharp entries never evict base thumbs
@@ -181,6 +185,9 @@ class Explorer extends ChangeNotifier {
   bool? get mediaAllowed => _mediaAllowed;
   String get dir => _dir ?? library.storageRoot;
   List<FileEntry>? get entries => _entries;
+  bool get dirLoading => _dirLoading;
+  String? get highlightedPath => _highlightedPath;
+  int get highlightEpoch => _highlightEpoch;
   FileCategory? get category => _category;
   FileList files(FileCategory c) => _files[c]!;
 
@@ -188,8 +195,16 @@ class Explorer extends ChangeNotifier {
   void showCategory(FileCategory? c) {
     if (_category == c) return;
     _category = c;
+    _highlightedPath = null;
     notifyListeners();
     if (c != null && files(c).items.isEmpty) unawaited(moreFiles(c));
+  }
+
+  /// Clears any active file highlight in the Files tab.
+  void clearHighlight() {
+    if (_highlightedPath == null) return;
+    _highlightedPath = null;
+    notifyListeners();
   }
 
   /// The next page of a category, if any.
@@ -268,18 +283,46 @@ class Explorer extends ChangeNotifier {
     }
   }
 
-  Future<void> open(String path) async {
-    _dir = path;
+  Future<void> open(String path, {String? highlightPath}) async {
+    final req = ++_dirRequest;
+    _dir = normalizePath(path);
     _entries = null;
     _dirError = null;
+    _dirLoading = true;
+    _highlightedPath = highlightPath == null ? null : normalizePath(highlightPath);
+    if (_highlightedPath != null) _highlightEpoch++;
     notifyListeners();
     try {
-      _entries = await library.listDir(path);
+      final loaded = await library.listDir(_dir!);
+      if (req != _dirRequest || _disposed) return;
+      _entries = loaded;
     } on Object catch (e) {
+      if (req != _dirRequest || _disposed) return;
       _dirError = '$e';
       _entries = const [];
+    } finally {
+      if (req == _dirRequest) {
+        _dirLoading = false;
+        notifyListeners();
+      }
     }
-    notifyListeners();
+  }
+
+  /// Opens [dir] in the Files tab folder view and highlights [highlightPath] once loaded.
+  /// Walks up to the nearest readable ancestor under [Library.storageRoot] if [dir] is gone.
+  Future<void> revealInFiles(String dir, {String? highlightPath}) async {
+    _category = null;
+    final root = normalizePath(library.storageRoot);
+    var current = normalizePath(dir);
+    var target = highlightPath == null ? null : normalizePath(highlightPath);
+    while (true) {
+      await open(current, highlightPath: target);
+      if (_dirError == null || root.isEmpty || current == root || !isUnderRoot(current, root)) return;
+      final up = parentDirOf(current);
+      if (up == current) return;
+      current = up;
+      target = null;
+    }
   }
 
   /// The folder above the open one, or null at the storage's root.
@@ -519,4 +562,35 @@ class Explorer extends ChangeNotifier {
   static Pick pickMedia(MediaEntry m) => Pick(path: m.path, name: m.name, size: m.size, kind: PickKind.media, thumb: '${m.kind.name}:${m.id}');
   static Pick pickFile(FileEntry e) =>
       Pick(path: e.path, name: e.name, size: e.size, kind: e.dir ? PickKind.folder : PickKind.file, thumb: e.dir ? null : 'file:${e.path}');
+}
+
+/// Normalizes a path to forward slashes without a trailing slash (except root "/").
+String normalizePath(String path) {
+  var p = path.replaceAll(r'\', '/');
+  while (p.length > 1 && p.endsWith('/')) {
+    p = p.substring(0, p.length - 1);
+  }
+  return p;
+}
+
+/// Whether [path] is [root] itself or a descendant of [root].
+bool isUnderRoot(String path, String root) {
+  if (root.isEmpty) return false;
+  final p = normalizePath(path);
+  final r = normalizePath(root);
+  return p == r || p.startsWith('$r/');
+}
+
+/// The parent directory of [path] (using normalized forward slashes).
+String parentDirOf(String path) {
+  final p = normalizePath(path);
+  final i = p.lastIndexOf('/');
+  return i <= 0 ? p : p.substring(0, i);
+}
+
+/// The folder name immediately containing [path], or empty if none.
+String parentNameOf(String path) {
+  final parent = parentDirOf(path);
+  final i = parent.lastIndexOf('/');
+  return i < 0 ? parent : parent.substring(i + 1);
 }
