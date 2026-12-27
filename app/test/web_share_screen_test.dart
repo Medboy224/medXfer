@@ -9,8 +9,11 @@ import 'package:medxfer/core/core.dart';
 import 'package:medxfer/core/fake_core.dart';
 import 'package:medxfer/platform/file_picker.dart';
 import 'package:medxfer/platform/folders.dart';
+import 'package:medxfer/platform/hotspot.dart';
+import 'package:medxfer/platform/library.dart';
 import 'package:medxfer/settings.dart';
 import 'package:medxfer/transfer/history.dart';
+import 'package:medxfer/widgets/qr_view.dart';
 
 class _Folders implements Folders {
   const _Folders();
@@ -35,6 +38,37 @@ class _Picker implements FilePicker {
   Future<String?> folder() async => null;
   @override
   Future<void> close(List<OpenFile> files) async => closed.addAll([for (final f in files) f.fd]);
+}
+
+class _FakeHotspot extends NoHotspot {
+  _FakeHotspot(this.info);
+  final HotspotInfo info;
+
+  @override
+  bool get supported => true;
+  @override
+  Future<bool> permission() async => true;
+  @override
+  Future<HotspotInfo> start({bool fiveGhz = true}) async => info;
+  @override
+  Future<bool> alive() async => true;
+}
+
+class _SelfLibrary extends NoLibrary {
+  _SelfLibrary(this.info);
+  final SelfAppInfo info;
+  int _fd = 80;
+  final opened = <List<({String path, String name})>>[];
+
+  @override
+  bool get supported => true;
+  @override
+  Future<SelfAppInfo?> selfApp() async => info;
+  @override
+  Future<List<OpenFile>> open(List<({String path, String name})> files) async {
+    opened.add(files);
+    return [for (final f in files) OpenFile(fd: ++_fd, name: f.name)];
+  }
 }
 
 const _started = CoreEvent('web_share_started', data: {
@@ -247,5 +281,204 @@ void main() {
     expect(state.webShare.session, isNull);
     expect(state.webShare.error, 'no_local_network');
     expect(find.textContaining('les données mobiles ne servent jamais'), findsNWidgets(2));
+  });
+
+  testWidgets('#457: Web Share shows 1 QR on shared Wi-Fi and 2 numbered QRs (Wi-Fi + URL) with an active hotspot', (tester) async {
+    final hotspot = _FakeHotspot(
+      const HotspotInfo(
+        ssid: 'DIRECT-AB-medXfer',
+        passphrase: r'pass;with:special\chars"1,2',
+        address: '192.168.49.1',
+      ),
+    );
+    final core = FakeCore()
+      ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57', 'instance': 'medXfer-7810'})]))
+      ..on('web_share_networks', (_) => const FakeAnswer(replies: [
+            CoreEvent('web_share_networks', data: {
+              'networks': [
+                {'ip': '192.168.1.20', 'kind': 'wifi'},
+              ],
+            }),
+          ]))
+      ..on('web_share_start', (p) => FakeAnswer(replies: [
+            CoreEvent('web_share_started', data: {..._started.map, 'addr': p['addr'] ?? '192.168.1.20', 'kind': 'wifi'}),
+          ]))
+      ..on('web_share_stop', (_) => const FakeAnswer(broadcast: [CoreEvent('web_share_closed', data: {'reason': 'stopped'})]));
+    final state = AppState(core: core, folders: const _Folders(), hotspot: hotspot, filePicker: _Picker(), history: MemoryHistoryStore());
+    tester.platformDispatcher.localesTestValue = [const Locale('fr')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MedxferApp(state: state, settings: AppSettings()));
+    await state.start();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('home-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu-browser')));
+    await tester.pumpAndSettle();
+
+    // Shared Wi-Fi: 1 QR only (no Wi-Fi step).
+    await tester.ensureVisible(find.byKey(const Key('web-share-start')));
+    await tester.tap(find.byKey(const Key('web-share-start')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('web-share-qr')), findsOneWidget);
+    expect(find.byKey(const Key('web-share-wifi-qr')), findsNothing);
+    expect(find.byKey(const Key('web-share-step-wifi')), findsNothing);
+    expect(find.byKey(const Key('web-share-same-network')), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.byKey(const Key('web-share-stop')), 300, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.byKey(const Key('web-share-stop')));
+    await tester.pumpAndSettle();
+
+    // Local hotspot active: 2 numbered QRs (Step 1 Wi-Fi escaped + Step 2 Web Share URL & PIN).
+    await tester.ensureVisible(find.byKey(const Key('web-share-make-network')));
+    await tester.tap(find.byKey(const Key('web-share-make-network')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('web-share-start')));
+    await tester.tap(find.byKey(const Key('web-share-start')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('web-share-step-wifi')), findsOneWidget);
+    expect(find.byKey(const Key('web-share-step-open')), findsOneWidget);
+    expect(find.byKey(const Key('web-share-same-network')), findsNothing);
+    final wifiQr = tester.widget<QrView>(find.byKey(const Key('web-share-wifi-qr')));
+    expect(wifiQr.data, r'WIFI:T:WPA;S:DIRECT-AB-medXfer;P:pass\;with\:special\\chars\"1\,2;;');
+    final urlQr = tester.widget<QrView>(find.byKey(const Key('web-share-qr')));
+    expect(urlQr.data, _started.map['url']);
+    expect(find.byKey(const Key('web-share-pin')), findsOneWidget);
+
+    await state.webShare.stop();
+    await state.connection.stopHotspot();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('#457: Share medXfer adds named APK before and during session, and warns on Play Store split installs', (tester) async {
+    Future<void> openWebShare(AppState state) async {
+      await tester.pumpWidget(MedxferApp(state: state, settings: AppSettings()));
+      await state.start();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('home-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu-browser')));
+      await tester.pumpAndSettle();
+    }
+
+    tester.platformDispatcher.localesTestValue = [const Locale('fr')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.reset);
+
+    // 1) Standalone APK install: adds medXfer-0.9.0-arm64-v8a.apk before start and during session.
+    final lib = _SelfLibrary(const SelfAppInfo(
+      path: '/data/app/dev.medxfer.app/base.apk',
+      size: 42 << 20,
+      version: '0.9.0',
+      abis: ['arm64-v8a'],
+      split: false,
+    ));
+    final core = FakeCore()
+      ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57', 'instance': 'medXfer-7810'})]))
+      ..on('web_share_start', (_) => const FakeAnswer(replies: [
+            CoreEvent('web_share_started', data: {
+              'url': 'https://192.168.1.20:19999/s#t=0123456789abcdef0123456789abcdef',
+              'token': '0123456789abcdef0123456789abcdef',
+              'pin': '054461',
+              'fingerprint': '9E:81:F2:40',
+              'addr': '192.168.1.20',
+              'port': 19999,
+              'receive': true,
+              'expires': '2026-11-10T12:00:00Z',
+              'items': [
+                {'id': '0', 'name': 'medXfer-0.9.0-arm64-v8a.apk', 'size': 42 << 20},
+              ],
+            }),
+          ]))
+      ..on('web_share_remove', (p) => FakeAnswer(replies: [CoreEvent('web_share_removed', data: {'id': p['id']})]))
+      ..on('web_share_add', (_) => const FakeAnswer(replies: [
+            CoreEvent('web_share_added', data: {
+              'count': 1,
+              'items': [
+                {'id': '1', 'name': 'medXfer-0.9.0-arm64-v8a.apk', 'size': 42 << 20},
+              ],
+            }),
+          ]));
+    final state = AppState(core: core, folders: const _Folders(), filePicker: _Picker(), library: lib, history: MemoryHistoryStore());
+    await openWebShare(state);
+
+    expect(find.byKey(const Key('web-share-self-apk')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('web-share-self-apk')));
+    await tester.pumpAndSettle();
+    expect(find.text('medXfer-0.9.0-arm64-v8a.apk'), findsOneWidget);
+    expect(find.byKey(const Key('web-share-self-apk-split')), findsNothing);
+
+    await tester.ensureVisible(find.byKey(const Key('web-share-start')));
+    await tester.tap(find.byKey(const Key('web-share-start')));
+    await tester.pumpAndSettle();
+    expect(lib.opened.single, [(path: '/data/app/dev.medxfer.app/base.apk', name: 'medXfer-0.9.0-arm64-v8a.apk')]);
+    expect(core.calls.firstWhere((c) => c.action == 'web_share_start').payload['items'], [
+      {'fd': 81, 'name': 'medXfer-0.9.0-arm64-v8a.apk'},
+    ]);
+
+    // Remove during session, then re-add medXfer while session is running.
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('web-share-item-0')), 200, scrollable: find.byType(Scrollable).last);
+    await tester.tap(find.descendant(of: find.byKey(const ValueKey('web-share-item-0')), matching: find.byIcon(Icons.close_rounded)));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('web-share-self-apk')));
+    await tester.tap(find.byKey(const Key('web-share-self-apk')));
+    await tester.pumpAndSettle();
+    expect(core.calls.last.action, 'web_share_add');
+    expect(core.calls.last.payload['items'], [
+      {'fd': 82, 'name': 'medXfer-0.9.0-arm64-v8a.apk'},
+    ]);
+    expect(find.byKey(const ValueKey('web-share-item-1')), findsOneWidget);
+  });
+
+  testWidgets('#457: Share medXfer warns on Play Store split installs and hides button on desktop', (tester) async {
+    tester.platformDispatcher.localesTestValue = [const Locale('fr')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.reset);
+
+    // Desktop (NoLibrary, supported == false): button stays hidden.
+    final desktopCore = FakeCore()
+      ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'PC', 'instance': 'medXfer-7810'})]));
+    final desktopState = AppState(core: desktopCore, folders: const _Folders(), filePicker: _Picker(), history: MemoryHistoryStore());
+    await tester.pumpWidget(MedxferApp(key: const ValueKey('desktop'), state: desktopState, settings: AppSettings()));
+    await desktopState.start();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('home-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu-browser')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('web-share-self-apk')), findsNothing);
+
+    // Play Store split APK: warns clearly and never offers an uninstallable base.apk.
+    final splitLib = _SelfLibrary(const SelfAppInfo(
+      path: '/data/app/dev.medxfer.app/base.apk',
+      size: 12 << 20,
+      version: '0.9.0',
+      abis: ['arm64-v8a'],
+      split: true,
+    ));
+    final splitCore = FakeCore()
+      ..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57', 'instance': 'medXfer-7810'})]));
+    final splitState = AppState(core: splitCore, folders: const _Folders(), filePicker: _Picker(), library: splitLib, history: MemoryHistoryStore());
+    await tester.pumpWidget(MedxferApp(key: const ValueKey('split'), state: splitState, settings: AppSettings()));
+    await splitState.start();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('home-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('menu-browser')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('web-share-self-apk')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('web-share-self-apk-split')), findsOneWidget);
+    expect(splitState.webShare.draft, isEmpty);
+    expect(splitLib.opened, isEmpty);
   });
 }

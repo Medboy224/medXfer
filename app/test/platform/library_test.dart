@@ -37,4 +37,41 @@ void main() {
       ('WhatsApp Business Video', '/w/WhatsApp Business Video', 4, -9, true), // #448: read from the disk, kept by its folder
     ]);
   });
+
+  test('#457: libSelfApp parses installed medXfer APK metadata and builds explicit filenames', () async {
+    final calls = <MethodCall>[];
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platformChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'libSelfApp') {
+        return {
+          'path': '/data/app/medxfer/base.apk',
+          'size': 42000000,
+          'version': '0.9.0',
+          'abis': ['arm64-v8a'],
+          'split': false,
+        };
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platformChannel, null));
+
+    const library = AndroidLibrary();
+    final info = await library.selfApp();
+    expect(calls.single.method, 'libSelfApp');
+    expect(info, isNotNull);
+    expect((info!.path, info.size, info.version, info.split), ('/data/app/medxfer/base.apk', 42000000, '0.9.0', false));
+    expect(info.abis, ['arm64-v8a']);
+    expect(info.fileName, 'medXfer-0.9.0-arm64-v8a.apk');
+
+    expect(
+      const SelfAppInfo(path: '/base.apk', size: 1, version: '0.9.0', abis: ['arm64-v8a', 'armeabi-v7a']).fileName,
+      'medXfer-0.9.0-universal.apk',
+    );
+    expect(
+      const SelfAppInfo(path: '/base.apk', size: 1, version: '0.1.0+1', abis: ['armeabi-v7a']).fileName,
+      'medXfer-0.1.0+1-armeabi-v7a.apk',
+    );
+    expect(const SelfAppInfo(path: '/base.apk', size: 1, version: '').fileName, 'medXfer.apk');
+  });
 }

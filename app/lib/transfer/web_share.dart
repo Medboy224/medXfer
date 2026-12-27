@@ -134,6 +134,24 @@ class WebShareNetwork {
 /// Why the session ended, as web_share_closed says it.
 enum WebShareEnd { stopped, expired, pinAttempts }
 
+/// Standard Wi-Fi QR payload (`WIFI:T:WPA;S:...;P:...;;`) read by Android/iOS cameras (#457).
+/// Backslash-escapes `\`, `;`, `,`, `:`, and `"` per ZXing/Wi-Fi QR spec; secrets stay out of logs.
+String wifiQrPayload(String ssid, String passphrase) {
+  final s = _escapeWifiQr(ssid);
+  if (passphrase.isEmpty) return 'WIFI:T:nopass;S:$s;;';
+  return 'WIFI:T:WPA;S:$s;P:${_escapeWifiQr(passphrase)};;';
+}
+
+String _escapeWifiQr(String value) {
+  final out = StringBuffer();
+  for (var i = 0; i < value.length; i++) {
+    final c = value[i];
+    if (c == r'\' || c == ';' || c == ',' || c == ':' || c == '"') out.write(r'\');
+    out.write(c);
+  }
+  return out.toString();
+}
+
 /// What picks become for the core: paths, or files open by the app.
 typedef OpenPicks = Future<({List<String> paths, List<OpenFile> files})> Function(List<Pick> picks);
 

@@ -195,4 +195,13 @@ void main() {
     await ws.start();
     expect(core.calls.last.payload['addr'], '192.168.81.175');
   });
+
+  test('#457: wifiQrPayload formats standard Wi-Fi QR and escapes special characters', () {
+    expect(wifiQrPayload('DIRECT-AB-medXfer', 'ABCD1234EFGH'), 'WIFI:T:WPA;S:DIRECT-AB-medXfer;P:ABCD1234EFGH;;');
+    expect(
+      wifiQrPayload(r'Net;Name,1:2\3"4', r'P\a;s,s:w"d'),
+      r'WIFI:T:WPA;S:Net\;Name\,1\:2\\3\"4;P:P\\a\;s\,s\:w\"d;;',
+    );
+    expect(wifiQrPayload('OpenNet', ''), 'WIFI:T:nopass;S:OpenNet;;');
+  });
 }

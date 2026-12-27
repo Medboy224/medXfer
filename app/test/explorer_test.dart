@@ -158,6 +158,8 @@ class _Library implements Library {
         AppEntry(package: 'com.maps', label: 'Cartes', path: '/data/app/com.maps/base.apk', size: 30 << 20, split: true),
       ];
   @override
+  Future<SelfAppInfo?> selfApp() async => null;
+  @override
   Future<Uint8List?> appIcon(String package, int size) async {
     appIconCalls++;
     return thumbs ? Uint8List.fromList(_png) : null;
