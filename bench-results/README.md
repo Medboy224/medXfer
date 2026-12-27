@@ -2,6 +2,25 @@
 
 Les mesures sur appareils réels (bible §17.4, DEV-21) sont gardées ici pour comparer les appareils et les versions. Chaque fichier `matrix-<appareil>-<système>-<date>.json` est la sortie de `xfer bench matrix` côté **receveur**.
 
+## 27 décembre 2026 — #460 (Lot 4) : fluidité de l'action bar de l'accueil (Galaxy A57, profile)
+
+**But :** supprimer les relayouts de grille pendant le repli de l'en-tête (`SizeTransition`), le `setState` global dans `_foldMoved` et le re-floutage de l'ombre de la barre flottante, et déplier proprement au changement d'onglet. Sorties brutes : [`w460-actionbar-a57-20261227.txt`](w460-actionbar-a57-20261227.txt).
+
+**Méthode :**
+- Samsung Galaxy A57 (ARM64, écran 120 Hz), build `profile` AOT (`dev.medxfer.app.debug`), onglet Photos.
+- 12 cycles automatisés identiques de glissements haut/bas déclenchant repli puis dépliage des barres ; relevé `FrameStats` (`lib/perf.dart`) sur 7 fenêtres de 2 s.
+
+**Résultats :**
+
+| Métrique | Avant (`main` `af1fbe7`) | Après (`perf/home-action-bar`) |
+|---|---|---|
+| Frames > 16,7 ms (7 fenêtres) | 68 (jusqu'à 18 / fenêtre) | 2 (5 fenêtres consécutives à 0) |
+| Débit en dessin (fenêtres actives) | 108–112 /s | 116–118 /s |
+| `build p90` | 1,6–2,0 ms | 0,7–0,8 ms |
+| `raster p90` | 2,5–10,2 ms | 2,4–4,1 ms |
+| `total p90` | 5,4–15,2 ms | 4,2–6,0 ms |
+| Frame `max` | 39,8 ms | 19,3 ms (11,6–13,8 ms en régime établi) |
+
 ## 27 novembre 2026 — R-5a : l'attente du disque et le déchiffrement, mesurés à part (#304)
 
 **But :** voir ce que R-5a change à l'étape limitante, avec le banc de la revue (`xfer bench ladder` en boucle locale). Sorties brutes : [`r5a-stages-20261127.txt`](r5a-stages-20261127.txt).

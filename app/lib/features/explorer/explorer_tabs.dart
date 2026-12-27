@@ -2427,5 +2427,5 @@ class _OpenButton extends StatelessWidget {
   }
 }
 
-/// The room the floating bar of the home screen takes at the bottom of a list.
-double bottomRoom(BuildContext context) => MediaQuery.paddingOf(context).bottom + 16;
+/// Bottom clearance below explorer lists so the last item scrolls above the floating bar even unfolded.
+double bottomRoom(BuildContext context) => MediaQuery.paddingOf(context).bottom + 84;

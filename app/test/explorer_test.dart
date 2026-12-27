@@ -16,6 +16,7 @@ import 'package:medxfer/core/core.dart';
 import 'package:medxfer/core/fake_core.dart';
 import 'package:medxfer/features/explorer/explorer_tabs.dart' show gridDecodePx, sharpProvider;
 import 'package:medxfer/features/explorer/gallery_toolbar.dart';
+import 'package:medxfer/features/home/home_screen.dart' show HomeScreen;
 import 'package:medxfer/library/explorer.dart';
 import 'package:medxfer/library/selection.dart';
 import 'package:medxfer/media/media_player.dart';
@@ -853,17 +854,22 @@ void main() {
     await _app(tester, library);
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
-    // How much of the top line shows: it folds with the finger, then ends its move (22 November).
+    // How much of the top line shows: it folds with the finger via GPU translation without resizing the grid.
     expect(find.byType(GalleryToolbar), findsOneWidget);
-    double shown() => tester.widget<SizeTransition>(find.ancestor(of: find.byKey(const Key('home-menu')), matching: find.byType(SizeTransition)).first).sizeFactor.value;
+    double shown() {
+      final dy = tester.widget<Transform>(find.byKey(const Key('home-fold'))).transform.getTranslation().y;
+      return (1 + dy / HomeScreen.topLineHeight).clamp(0.0, 1.0);
+    }
     expect(shown(), 1);
     final grid = find.byKey(const ValueKey('media-images'));
+    final initialGridSize = tester.getSize(grid);
     await tester.drag(grid, const Offset(0, -40));
     await tester.pumpAndSettle();
     expect(shown() == 0 || shown() == 1, isTrue, reason: 'the finger lifted, it ends its move: ${shown()}');
     await tester.drag(grid, const Offset(0, -200));
     await tester.pumpAndSettle();
     expect(shown(), 0, reason: 'the top line stays when scrolling down');
+    expect(tester.getSize(grid), initialGridSize, reason: 'folding must not resize or relayout the grid');
     expect(tester.widget<IgnorePointer>(find.ancestor(of: find.byKey(const Key('bottom-bar')), matching: find.byType(IgnorePointer)).first).ignoring, isTrue);
     // Down a little: the list scrolls back, the bars wait (more room without them).
     await tester.drag(grid, const Offset(0, 60));
@@ -872,6 +878,7 @@ void main() {
     await tester.drag(grid, const Offset(0, 400));
     await tester.pumpAndSettle();
     expect(shown(), 1);
+    expect(tester.getSize(grid), initialGridSize);
 
     await tester.tap(find.byKey(const ValueKey('media-1')));
     await tester.drag(grid, const Offset(0, -200));
@@ -886,7 +893,10 @@ void main() {
     core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'Pixel 8', 'fingerprint': 'BDIT-4HBW', 'mutual': false}));
     await tester.tap(find.text('Photos'));
     await tester.pumpAndSettle();
-    double shown() => tester.widget<SizeTransition>(find.ancestor(of: find.byKey(const Key('home-menu')), matching: find.byType(SizeTransition)).first).sizeFactor.value;
+    double shown() {
+      final dy = tester.widget<Transform>(find.byKey(const Key('home-fold'))).transform.getTranslation().y;
+      return (1 + dy / HomeScreen.topLineHeight).clamp(0.0, 1.0);
+    }
 
     await tester.drag(find.byKey(const ValueKey('media-images')), const Offset(0, -240));
     await tester.pumpAndSettle();
@@ -895,6 +905,30 @@ void main() {
         reason: 'connected, the bar stays');
     expect(tester.getRect(find.byKey(const Key('bottom-bar'))).bottom, lessThanOrEqualTo(tester.view.physicalSize.height / tester.view.devicePixelRatio));
     expect(tester.getRect(find.byKey(const Key('session-banner'))).top, greaterThanOrEqualTo(0));
+  });
+
+  testWidgets('#460: action bar unfolds cleanly on tab switch without keeping short tabs stuck folded', (tester) async {
+    await _app(tester, _Library(photos: 90));
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    double shown() {
+      final dy = tester.widget<Transform>(find.byKey(const Key('home-fold'))).transform.getTranslation().y;
+      return (1 + dy / HomeScreen.topLineHeight).clamp(0.0, 1.0);
+    }
+
+    final grid = find.byKey(const ValueKey('media-images'));
+    final sizeBefore = tester.getSize(grid);
+    await tester.drag(grid, const Offset(0, -240));
+    await tester.pumpAndSettle();
+    expect(shown(), 0);
+    expect(tester.getSize(grid), sizeBefore);
+    expect(tester.widget<IgnorePointer>(find.ancestor(of: find.byKey(const Key('bottom-bar')), matching: find.byType(IgnorePointer)).first).ignoring, isTrue);
+
+    await tester.tap(find.text('Apps'));
+    await tester.pumpAndSettle();
+    expect(shown(), 1, reason: 'switching tabs unfolds the header');
+    expect(tester.widget<IgnorePointer>(find.ancestor(of: find.byKey(const Key('bottom-bar')), matching: find.byType(IgnorePointer)).first).ignoring, isFalse,
+        reason: 'switching tabs reveals the bottom action bar');
   });
 
   testWidgets('WP-8.1b: two fingers spread the grid to fewer columns, pinch it back; the list does not move meanwhile', (tester) async {
