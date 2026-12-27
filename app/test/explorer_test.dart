@@ -2606,6 +2606,66 @@ void main() {
     expect(find.text('chanson-2.mp3'), findsWidgets);
   });
 
+  testWidgets('#461: audio persists after closing MusicScreen, MiniAudioPlayer coexists with basket, and video pauses audio', (tester) async {
+    final players = _FakePlayers();
+    await _app(tester, _Library(songs: 2, videos: 1), players: players);
+    await tester.ensureVisible(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Musique'));
+    await tester.pumpAndSettle();
+
+    // Start song 1, then leave MusicScreen: playback continues in MiniAudioPlayer.
+    await tester.tap(find.byKey(const ValueKey('open-9')));
+    await tester.pumpAndSettle();
+    final audioPlayer = players.made.single;
+    expect(audioPlayer.opened, [9]);
+    expect((audioPlayer.playing, audioPlayer.disposed), (true, false));
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pumpAndSettle();
+    expect((audioPlayer.playing, audioPlayer.disposed), (true, false));
+    expect(find.byKey(const Key('mini-audio-player')), findsOneWidget);
+
+    // Select a song so the floating basket appears alongside MiniAudioPlayer without overlap.
+    await tester.tap(find.byKey(const ValueKey('music-9')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mini-audio-player')), findsOneWidget);
+    expect(find.byKey(const Key('bottom-bar')), findsOneWidget);
+    expect(tester.getRect(find.byKey(const Key('mini-audio-player'))).bottom, lessThanOrEqualTo(tester.getRect(find.byKey(const Key('bottom-bar'))).top));
+
+    // Pause and advance from MiniAudioPlayer, then reopen MusicScreen without recreating player.
+    await tester.tap(find.byKey(const Key('mini-audio-play')));
+    await tester.pumpAndSettle();
+    expect(audioPlayer.playing, isFalse);
+    await tester.tap(find.byKey(const Key('mini-audio-next')));
+    await tester.pumpAndSettle();
+    expect(audioPlayer.opened, [9, 11]);
+    expect(audioPlayer.playing, isTrue);
+    await tester.tap(find.descendant(of: find.byKey(const Key('mini-audio-player')), matching: find.text('chanson-2.mp3')));
+    await tester.pumpAndSettle();
+    expect(players.made.length, 1);
+    expect(audioPlayer.opened, [9, 11], reason: 'reopening MusicScreen keeps the active track');
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pumpAndSettle();
+
+    // Opening a video pauses background audio.
+    await tester.ensureVisible(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-101')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(audioPlayer.playing, isFalse);
+    await tester.tap(find.byKey(const Key('player-close')));
+    await tester.pumpAndSettle();
+
+    // Closing MiniAudioPlayer stops playback, disposes player, and hides the bar.
+    await tester.tap(find.byKey(const Key('mini-audio-close')));
+    await tester.pumpAndSettle();
+    expect(audioPlayer.disposed, isTrue);
+    expect(find.byKey(const Key('mini-audio-player')), findsNothing);
+  });
+
   test('#460: formatClock formats media durations compactly', () {
     expect(formatClock(const Duration(seconds: -5)), '0:00');
     expect(formatClock(Duration.zero), '0:00');

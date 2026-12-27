@@ -21,17 +21,13 @@ import 'video_screen.dart';
 /// Opens the player of [items] at [index]: images, videos or music, by its kind. [onLeave]: the
 /// photo shown as the viewer of photos closes; [from]: where its tiles are.
 Future<void> openMedia(BuildContext context, List<MediaEntry> items, int index, {ValueChanged<MediaEntry>? onLeave, HeroFrom from = HeroFrom.grid}) => Navigator.of(context).push(
-  // A computer: one window for the three, at the keyboard and the mouse (mockup 23, WP-8.2b).
-  AppScope.of(context, listen: false).state.desktop
+  items[index].kind == MediaKind.audio
+      ? MaterialPageRoute<void>(builder: (_) => MusicScreen(items: items, index: index))
+      : AppScope.of(context, listen: false).state.desktop
       ? MaterialPageRoute<void>(builder: (_) => DesktopPlayer(items: items, index: index))
       : items[index].kind == MediaKind.images
       ? _PhotoRoute(ImageViewer(items: items, index: index, onLeave: onLeave, from: from))
-      : MaterialPageRoute<void>(
-          builder: (_) => switch (items[index].kind) {
-            MediaKind.video => VideoScreen(items: items, index: index),
-            _ => MusicScreen(items: items, index: index),
-          },
-        ),
+      : MaterialPageRoute<void>(builder: (_) => VideoScreen(items: items, index: index)),
 );
 
 /// The players' accent: the bright one of the accent chosen, whatever the theme, the players

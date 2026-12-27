@@ -24,6 +24,7 @@ import '../history/history_tab.dart';
 import '../settings/settings_screen.dart';
 import '../transfer/transfer_screen.dart';
 import '../trusted/trusted_screen.dart';
+import '../viewer/music_screen.dart' show MiniAudioPlayer;
 import '../webshare/web_share_screen.dart';
 import 'send_page.dart';
 
@@ -223,6 +224,7 @@ class _SideMenu extends StatelessWidget {
               ),
             ),
           const Spacer(),
+          const MiniAudioPlayer(margin: EdgeInsets.only(bottom: 8)),
           // The browser sharing running, whatever the page: a click back to it.
           Padding(
             padding: const EdgeInsets.only(bottom: 8),

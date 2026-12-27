@@ -56,6 +56,7 @@ class _DesktopPlayerState extends State<DesktopPlayer> {
     super.didChangeDependencies();
     if (_media && _player == null) {
       final state = AppScope.of(context, listen: false).state;
+      scheduleMicrotask(() => unawaited(state.audio.pause()));
       _player = state.players.create()..addListener(_changed);
       unawaited(_load());
     }

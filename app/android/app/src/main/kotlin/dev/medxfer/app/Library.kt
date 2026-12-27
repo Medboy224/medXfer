@@ -263,6 +263,7 @@ class Library(private val activity: Activity) {
             MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, album,
         )
         if (kind != "images") columns.add(MediaStore.MediaColumns.DURATION)
+        if (kind == "audio") columns.add(MediaStore.Audio.Media.ARTIST)
         // The proportions, for the mosaic (23 November 2026); turned by the orientation.
         if (kind != "audio") columns.addAll(listOf(MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.ORIENTATION))
         val by = when (sort) {
@@ -283,8 +284,9 @@ class Library(private val activity: Activity) {
             if (search.isNotBlank()) {
                 val like = "%" + search.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
                 if (kind == "audio") {
-                    where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\' OR $folder LIKE ? ESCAPE '\\')")
-                    whereArgs.addAll(listOf(like, like, like))
+                    val artistCol = MediaStore.Audio.Media.ARTIST
+                    where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\' OR $folder LIKE ? ESCAPE '\\' OR $artistCol LIKE ? ESCAPE '\\')")
+                    whereArgs.addAll(listOf(like, like, like, like))
                 } else {
                     where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $folder LIKE ? ESCAPE '\\')")
                     whereArgs.addAll(listOf(like, like))
@@ -403,6 +405,7 @@ class Library(private val activity: Activity) {
             MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED, album,
         )
         if (kind != "images") columns.add(MediaStore.MediaColumns.DURATION)
+        if (kind == "audio") columns.add(MediaStore.Audio.Media.ARTIST)
         if (kind != "audio") columns.addAll(listOf(MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.ORIENTATION))
         val out = mutableListOf<Map<String, Any?>>()
         // SQLite takes at most 999 arguments: by pieces.
@@ -433,10 +436,13 @@ class Library(private val activity: Activity) {
             val hi = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
             val oi = c.getColumnIndex(MediaStore.MediaColumns.ORIENTATION)
             val di = c.getColumnIndex(MediaStore.MediaColumns.DURATION)
+            val ari = c.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             while (c.moveToNext()) {
                 val w = if (wi >= 0) c.getInt(wi) else 0
                 val h = if (hi >= 0) c.getInt(hi) else 0
                 val turned = oi >= 0 && (c.getInt(oi) == 90 || c.getInt(oi) == 270)
+                val rawArtist = if (ari >= 0) c.getString(ari) ?: "" else ""
+                val artist = if (rawArtist == "<unknown>") "" else rawArtist
                 out.add(mapOf(
                     "id" to c.getLong(0),
                     "name" to (c.getString(1) ?: ""),
@@ -444,6 +450,7 @@ class Library(private val activity: Activity) {
                     "size" to c.getLong(3),
                     "modified" to c.getLong(4),
                     "album" to (c.getString(5) ?: ""),
+                    "artist" to artist,
                     "duration" to if (di >= 0) c.getLong(di) else 0L,
                     "width" to if (turned) h else w,
                     "height" to if (turned) w else h,
@@ -459,9 +466,36 @@ class Library(private val activity: Activity) {
             // Outside MediaStore (a folder WhatsApp hides): from the file itself.
             if (id < 0) return@withDemand outside[id]?.let { mediaFileThumb(File(it), size) }
             val uri = ContentUris.withAppendedId(collection(kind), id)
-            keptThumbnail(uri, size) ?: jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null))
+            if (kind == "audio") {
+                keptThumbnail(uri, size)
+                    ?: runCatching { jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null)) }.getOrNull()
+                    ?: embeddedAudioArt(uri, size)
+            } else {
+                keptThumbnail(uri, size) ?: jpeg(activity.contentResolver.loadThumbnail(uri, Size(size, size), null))
+            }
         }
     }, done)
+
+    /** Extracts embedded album cover from an audio track when MediaStore has no cached thumbnail (#461). */
+    private fun embeddedAudioArt(uri: Uri, maxSide: Int): ByteArray? = try {
+        MediaMetadataRetriever().use { r ->
+            r.setDataSource(activity, uri)
+            val raw = r.embeddedPicture ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+            try {
+                jpeg(bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
 
     /**
      * Android's own thumbnail as MediaStore keeps it, its bytes read whole: neither decoded nor

@@ -135,6 +135,7 @@ class MediaEntry {
     required this.path,
     required this.size,
     this.album = '',
+    this.artist = '',
     this.modified = 0,
     this.durationMs = 0,
     this.width = 0,
@@ -148,6 +149,7 @@ class MediaEntry {
     path: '${m['path']}',
     size: (m['size'] as num?)?.toInt() ?? 0,
     album: '${m['album'] ?? ''}',
+    artist: '${m['artist'] ?? ''}',
     modified: (m['modified'] as num?)?.toInt() ?? 0,
     durationMs: (m['duration'] as num?)?.toInt() ?? 0,
     width: (m['width'] as num?)?.toInt() ?? 0,
@@ -162,6 +164,9 @@ class MediaEntry {
 
   /// The folder (photos, videos) or the album (music).
   final String album;
+
+  /// The track's artist (audio only, empty when unknown).
+  final String artist;
 
   /// Seconds since 1970.
   final int modified;
