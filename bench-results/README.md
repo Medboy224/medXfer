@@ -2,6 +2,23 @@
 
 Les mesures sur appareils réels (bible §17.4, DEV-21) sont gardées ici pour comparer les appareils et les versions. Chaque fichier `matrix-<appareil>-<système>-<date>.json` est la sortie de `xfer bench matrix` côté **receveur**.
 
+## 27 décembre 2026 — #458 (Lot 5) : chargement à froid de l'onglet Applications (Galaxy A57, profile)
+
+**But :** rendre l'ouverture à froid de l'onglet Applications quasi instantanée via un cache disque de la liste (`apps-v1.tsv`) et des icônes WebP (`app-icons/`, 20 Mo max, invalidées par horodatage d'APK), routés sur `thumbWorker` avec réconciliation `PackageManager` en arrière-plan. Sorties brutes : [`w458-apps-a57-20261227.txt`](w458-apps-a57-20261227.txt).
+
+**Méthode :**
+- Samsung Galaxy A57 (ARM64, Android 16, 149 applications), build `profile` AOT (`dev.medxfer.app.debug`).
+- `am force-stop` puis `am start -W` à froid sur l'onglet Applications ; relevé `perf: apps` (`kProfileMode`) sur 3 démarrages consécutifs avant (sonde temporaire sur `main` `b563b62`) et après (1 démarrage cache vide + 3 démarrages cache disque chaud).
+
+**Résultats (médiane sur 3 démarrages à froid, 149 applications) :**
+
+| Métrique | Avant (`main` `b563b62`) | Après — cache disque chaud (`perf/apps-cold-load`) |
+|---|---|---|
+| Liste des 149 applications prête | 625 ms (421–660 ms) | 50 ms (44–53 ms) |
+| 1re icône prête | 666 ms (462–706 ms) | 137 ms (127–149 ms) |
+| 12 icônes prêtes | 698 ms (490–738 ms) | 165 ms (136–173 ms) |
+| 20 icônes prêtes (écran rempli) | 731 ms (516–771 ms) | 176 ms (167–228 ms) |
+
 ## 27 décembre 2026 — #460 (Lot 4) : fluidité de l'action bar de l'accueil (Galaxy A57, profile)
 
 **But :** supprimer les relayouts de grille pendant le repli de l'en-tête (`SizeTransition`), le `setState` global dans `_foldMoved` et le re-floutage de l'ombre de la barre flottante, et déplier proprement au changement d'onglet. Sorties brutes : [`w460-actionbar-a57-20261227.txt`](w460-actionbar-a57-20261227.txt).

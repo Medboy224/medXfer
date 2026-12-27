@@ -1,0 +1,80 @@
+# #458 (Lot 5) : chargement à froid de l'onglet Applications (Galaxy A57, profile AOT)
+
+Appareil : Samsung Galaxy A57 (ARM64, Android 16, 149 applications lanceur, build `profile` AOT `dev.medxfer.app.debug`)
+Issue : #458
+Protocole reproductible (identique avant et après, écran déverrouillé) :
+1. Arrêt complet du processus (`am force-stop dev.medxfer.app.debug`), pause 0,6 s, remise à zéro `logcat`.
+2. Démarrage à froid sur l'écran d'accueil (onglet Applications actif par défaut) : `am start -W -n dev.medxfer.app.debug/dev.medxfer.app.MainActivity`, pause 5 à 6 s.
+3. Relevé des journaux `perf: apps` (`kProfileMode`, mesurant le délai depuis `Explorer.loadApps()` jusqu'à la liste et aux 1re, 12e et 20e icônes prêtes).
+
+Note : la mesure « avant » utilise `main` (`b563b62`) avec exactement les mêmes lignes temporaires `kProfileMode` dans `Explorer` (non commitées sur `main`).
+
+## Résumé comparatif (médiane sur 3 démarrages à froid, 149 applications)
+
+| Étape (depuis `Explorer.loadApps()`) | Avant (`main` `b563b62`) | Après — cache disque chaud (`perf/apps-cold-load`) | Écart |
+|---|---|---|---|
+| Liste des 149 applications prête | 625 ms (421–660 ms) | 50 ms (44–53 ms) | −92 % (×12,5) |
+| 1re icône affichable | 666 ms (462–706 ms) | 137 ms (127–149 ms) | −79 % (×4,9) |
+| 12 icônes affichables | 698 ms (490–738 ms) | 165 ms (136–173 ms) | −76 % (×4,2) |
+| 20 icônes affichables (écran rempli) | 731 ms (516–771 ms) | 176 ms (167–228 ms) | −76 % (×4,2) |
+
+Premier démarrage (Run 1, cache disque vide juste après `adb install`, réchauffage initial + écriture `apps-v1.tsv` et icônes WebP) : liste 739 ms, 20 icônes 861 ms (`TotalTime: 738 ms`). Dès le redémarrage suivant, le cache disque sert la liste en ~50 ms et les 20 premières icônes en ~176 ms pendant que la réconciliation `PackageManager` tourne en arrière-plan.
+
+## Avant (`main` `b563b62` + sonde temporaire `kProfileMode`, 3 démarrages à froid)
+
+```text
+--- Run 1 ---
+TotalTime: 522
+WaitTime: 530
+12-27 15:53:27.074 13517 13517 I flutter : perf: apps list 660 ms (149 apps)
+12-27 15:53:27.120 13517 13517 I flutter : perf: apps icons 1 ready at 706 ms
+12-27 15:53:27.152 13517 13517 I flutter : perf: apps icons 12 ready at 738 ms
+12-27 15:53:27.185 13517 13517 I flutter : perf: apps icons 20 ready at 771 ms
+--- Run 2 ---
+TotalTime: 491
+WaitTime: 497
+12-27 15:53:33.793 13726 13726 I flutter : perf: apps list 625 ms (149 apps)
+12-27 15:53:33.834 13726 13726 I flutter : perf: apps icons 1 ready at 666 ms
+12-27 15:53:33.866 13726 13726 I flutter : perf: apps icons 12 ready at 698 ms
+12-27 15:53:33.899 13726 13726 I flutter : perf: apps icons 20 ready at 731 ms
+--- Run 3 ---
+TotalTime: 495
+WaitTime: 496
+12-27 15:53:40.270 13945 13945 I flutter : perf: apps list 421 ms (149 apps)
+12-27 15:53:40.310 13945 13945 I flutter : perf: apps icons 1 ready at 462 ms
+12-27 15:53:40.339 13945 13945 I flutter : perf: apps icons 12 ready at 490 ms
+12-27 15:53:40.364 13945 13945 I flutter : perf: apps icons 20 ready at 516 ms
+```
+
+## Après (`perf/apps-cold-load`, 1 démarrage cache vide + 3 démarrages à froid cache chaud)
+
+```text
+--- Run 1 (empty cache) ---
+TotalTime: 738
+WaitTime: 748
+12-27 16:13:08.326 20389 20389 I flutter : perf: apps list 739 ms (149 apps)
+12-27 16:13:08.380 20389 20389 I flutter : perf: apps icons 1 ready at 793 ms
+12-27 16:13:08.419 20389 20389 I flutter : perf: apps icons 12 ready at 832 ms
+12-27 16:13:08.448 20389 20389 I flutter : perf: apps icons 20 ready at 861 ms
+--- Run 2 (warm disk cache) ---
+TotalTime: 543
+WaitTime: 547
+12-27 16:13:15.851 20630 20630 I flutter : perf: apps list 50 ms (149 apps)
+12-27 16:13:15.929 20630 20630 I flutter : perf: apps icons 1 ready at 127 ms
+12-27 16:13:15.938 20630 20630 I flutter : perf: apps icons 12 ready at 136 ms
+12-27 16:13:15.968 20630 20630 I flutter : perf: apps icons 20 ready at 167 ms
+--- Run 3 (warm disk cache) ---
+TotalTime: 504
+WaitTime: 507
+12-27 16:13:23.804 20834 20834 I flutter : perf: apps list 53 ms (149 apps)
+12-27 16:13:23.900 20834 20834 I flutter : perf: apps icons 1 ready at 149 ms
+12-27 16:13:23.924 20834 20834 I flutter : perf: apps icons 12 ready at 173 ms
+12-27 16:13:23.927 20834 20834 I flutter : perf: apps icons 20 ready at 176 ms
+--- Run 4 (warm disk cache) ---
+TotalTime: 499
+WaitTime: 508
+12-27 16:13:31.684 21029 21029 I flutter : perf: apps list 44 ms (149 apps)
+12-27 16:13:31.777 21029 21029 I flutter : perf: apps icons 1 ready at 137 ms
+12-27 16:13:31.806 21029 21029 I flutter : perf: apps icons 12 ready at 165 ms
+12-27 16:13:31.869 21029 21029 I flutter : perf: apps icons 20 ready at 228 ms
+```
