@@ -488,6 +488,8 @@
   "audioRepeatAll": "Répéter la liste",
   "audioRepeatOne": "Répéter ce titre",
   "audioStop": "Arrêter la lecture",
+  "audioQueue": "File de lecture",
+  "infoArtist": "Artiste",
   "fileInfo": "Infos sur le fichier",
   "appInfo": "Infos sur l'application",
   "folderInfo": "Infos sur le dossier",

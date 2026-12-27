@@ -3,14 +3,55 @@
 library;
 
 import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import '../platform/library.dart';
 import 'media_player.dart';
 
 /// Repeat modes for the audio queue.
 enum AudioRepeat { off, all, one }
+
+/// Derives a subtle dark ambient tint from raw RGBA artwork pixels for the player backdrop.
+Color? deriveAmbianceColor(Uint8List rgba) {
+  double r = 0, g = 0, b = 0, weight = 0;
+  for (var i = 0; i + 3 < rgba.length; i += 4) {
+    if (rgba[i + 3] < 128) continue;
+    final pr = rgba[i] / 255, pg = rgba[i + 1] / 255, pb = rgba[i + 2] / 255;
+    final hi = pr > pg ? (pr > pb ? pr : pb) : (pg > pb ? pg : pb);
+    final lo = pr < pg ? (pr < pb ? pr : pb) : (pg < pb ? pg : pb);
+    final sat = hi == 0 ? 0.0 : (hi - lo) / hi;
+    // Favor saturated mid-tones while remaining graceful on monochrome covers.
+    final w = 0.15 + sat * 2.5;
+    r += pr * w;
+    g += pg * w;
+    b += pb * w;
+    weight += w;
+  }
+  if (weight <= 0) return null;
+  final avg = Color.fromARGB(255, (r / weight * 255).round(), (g / weight * 255).round(), (b / weight * 255).round());
+  final hsl = HSLColor.fromColor(avg);
+  return HSLColor.fromAHSL(1, hsl.hue, hsl.saturation.clamp(0.12, 0.38), hsl.lightness.clamp(0.11, 0.18)).toColor();
+}
+
+Future<Color?> _extractAmbiance(Uint8List bytes) async {
+  ui.Codec? codec;
+  ui.Image? image;
+  try {
+    codec = await ui.instantiateImageCodec(bytes, targetWidth: 16, targetHeight: 16);
+    final frame = await codec.getNextFrame();
+    image = frame.image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    return data == null ? null : deriveAmbianceColor(data.buffer.asUint8List());
+  } on Object {
+    return null;
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+  }
+}
 
 class AudioController extends ChangeNotifier {
   AudioController({required this.players, required this.library});
@@ -23,7 +64,8 @@ class AudioController extends ChangeNotifier {
   int _index = -1;
   AudioRepeat _repeat = AudioRepeat.off;
   Uint8List? _artwork;
-  final _artCache = <int, Uint8List?>{};
+  Color? _ambiance;
+  final _artCache = <int, (Uint8List?, Color?)>{};
   int _openSeq = 0;
   bool _advancing = false;
   bool _disposed = false;
@@ -36,6 +78,7 @@ class AudioController extends ChangeNotifier {
   MediaEntry? get current => active ? _queue[_index] : null;
   AudioRepeat get repeat => _repeat;
   Uint8List? get artwork => _artwork;
+  Color? get ambiance => _ambiance;
 
   bool get ready => _player?.ready ?? false;
   bool get playing => _player?.playing ?? false;
@@ -68,7 +111,9 @@ class AudioController extends ChangeNotifier {
     _advancing = false;
     _index = i;
     final entry = _queue[i];
-    _artwork = _artCache[entry.id];
+    final cached = _artCache[entry.id];
+    _artwork = cached?.$1;
+    _ambiance = cached?.$2;
     final p = _player ??= players.create()..addListener(_onPlayer);
     notifyListeners();
     unawaited(_loadArtwork(entry, seq));
@@ -81,15 +126,19 @@ class AudioController extends ChangeNotifier {
   Future<void> _loadArtwork(MediaEntry entry, int seq) async {
     if (_artCache.containsKey(entry.id) || !library.supported || entry.id <= 0) return;
     Uint8List? bytes;
+    Color? tint;
     try {
       bytes = await library.thumbnail(MediaKind.audio, entry.id, 512);
+      tint = bytes != null ? await _extractAmbiance(bytes) : null;
     } on Object {
       bytes = null;
+      tint = null;
     }
     if (_artCache.length >= 16) _artCache.remove(_artCache.keys.first);
-    _artCache[entry.id] = bytes;
+    _artCache[entry.id] = (bytes, tint);
     if (_disposed || seq != _openSeq) return;
     _artwork = bytes;
+    _ambiance = tint;
     notifyListeners();
   }
 
@@ -137,6 +186,15 @@ class AudioController extends ChangeNotifier {
     if (_player != null && _player!.ready) await _player!.seek(to);
   }
 
+  /// Seeks relative to [position], clamped to [0, duration].
+  Future<void> seekBy(Duration delta) async {
+    final p = _player;
+    if (p == null || !p.ready) return;
+    final maxMs = p.duration.inMilliseconds;
+    final nextMs = (p.position.inMilliseconds + delta.inMilliseconds).clamp(0, maxMs > 0 ? maxMs : 0);
+    await p.seek(Duration(milliseconds: nextMs));
+  }
+
   Future<void> setVolume(double v) async {
     if (_player != null) await _player!.setVolume(v.clamp(0.0, 1.0));
   }
@@ -173,6 +231,7 @@ class AudioController extends ChangeNotifier {
     _queue = const [];
     _index = -1;
     _artwork = null;
+    _ambiance = null;
     if (p != null) {
       p.removeListener(_onPlayer);
       if (p.playing) {

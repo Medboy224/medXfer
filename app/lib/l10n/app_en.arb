@@ -593,6 +593,8 @@
   "audioRepeatAll": "Repeat queue",
   "audioRepeatOne": "Repeat track",
   "audioStop": "Stop playback",
+  "audioQueue": "Queue",
+  "infoArtist": "Artist",
   "fileInfo": "File info",
   "appInfo": "App info",
   "folderInfo": "Folder info",

@@ -171,4 +171,27 @@ void main() {
     await audio.stop();
     expect((audio.active, audio.current, p.disposed), (false, null, true));
   });
+
+  test('#461 (PR 1b): deriveAmbianceColor stays dark and legible, and seekBy clamps cleanly', () async {
+    expect(deriveAmbianceColor(Uint8List.fromList([0, 0, 0, 0])), isNull);
+
+    final emerald = deriveAmbianceColor(Uint8List.fromList([30, 190, 110, 255, 40, 200, 120, 255]))!;
+    final hsl = HSLColor.fromColor(emerald);
+    expect(hsl.lightness, inInclusiveRange(0.10, 0.19));
+    expect(hsl.saturation, inInclusiveRange(0.11, 0.39));
+
+    final mono = deriveAmbianceColor(Uint8List.fromList([180, 180, 180, 255]))!;
+    expect(HSLColor.fromColor(mono).lightness, inInclusiveRange(0.10, 0.19));
+
+    final players = _FakePlayers();
+    final audio = AudioController(players: players, library: const NoLibrary());
+    addTearDown(audio.dispose);
+    await audio.openQueue(_tracks, 0);
+    await audio.seekBy(const Duration(seconds: 10));
+    expect(audio.position, const Duration(seconds: 10));
+    await audio.seekBy(const Duration(seconds: -30));
+    expect(audio.position, Duration.zero);
+    await audio.seekBy(const Duration(minutes: 10));
+    expect(audio.position, audio.duration);
+  });
 }
