@@ -27,6 +27,7 @@ import 'package:medxfer/platform/app_exit.dart';
 import 'package:medxfer/platform/screen_controls.dart';
 import 'package:medxfer/platform/file_picker.dart';
 import 'package:medxfer/platform/folders.dart';
+import 'package:medxfer/widgets/format.dart' show formatClock;
 import 'package:medxfer/widgets/v4.dart';
 import 'package:medxfer/platform/library.dart';
 import 'package:medxfer/platform/storage.dart';
@@ -70,13 +71,16 @@ List<MediaEntry> _received(MediaKind kind, int n) => [
 
 /// A phone with two apps, three photos, a song, and a folder.
 class _Library implements Library {
-  _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.songs = 1, this.documents = 1, this.thumbs = false, this.daily = false});
+  _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.videoDurations = const [], this.songs = 1, this.documents = 1, this.thumbs = false, this.daily = false});
 
   /// Each photo on a day of its own, the latest first: as many days as photos.
   final bool daily;
 
   /// How many videos, songs and documents the phone holds.
   final int videos, songs, documents;
+
+  /// Optional per-video durations in ms (defaults to 60 s).
+  final List<int> videoDurations;
 
   /// Its thumbnails: each its own bytes (none otherwise).
   final bool thumbs;
@@ -113,24 +117,32 @@ class _Library implements Library {
   ];
   @override
   Future<Uint8List?> appIcon(String package, int size) async => null;
+  /// Folder key used for grouping/filtering: audio uses parent folder (matching MediaStore BUCKET_DISPLAY_NAME).
+  static String _bucketOf(MediaEntry m) {
+    if (m.kind != MediaKind.audio) return m.album;
+    final parts = m.path.split('/');
+    return parts.length >= 2 ? parts[parts.length - 2] : '';
+  }
+
   @override
   Future<List<MediaEntry>> media(MediaKind kind, {int offset = 0, int limit = 200, MediaOrder order = const MediaOrder()}) async {
     if (offset == 0) orders.add((kind, order));
     if (order.album == _hiddenDir(kind)) return offset > 0 ? const [] : hidden[kind] ?? const [];
     return [
       for (final m in _media(kind, offset, order))
-        if (order.album.isEmpty || m.album == order.album) m,
+        if (order.album.isEmpty || _bucketOf(m) == order.album) m,
     ];
   }
 
-  /// Each album once, its count, its first media as its cover.
+  /// Each folder once, its count, its first media as its cover.
   @override
   Future<List<MediaAlbum>> albums(MediaKind kind) async {
     final found = <String, MediaAlbum>{};
     for (final m in _media(kind, 0, const MediaOrder())) {
-      if (m.album.isEmpty) continue;
-      final had = found[m.album];
-      found[m.album] = MediaAlbum(name: m.album, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
+      final bucket = _bucketOf(m);
+      if (bucket.isEmpty) continue;
+      final had = found[bucket];
+      found[bucket] = MediaAlbum(name: bucket, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
     }
     final out = hidden[kind] ?? const [];
     return [
@@ -160,11 +172,28 @@ class _Library implements Library {
           MediaKind.audio => [
             const MediaEntry(id: 9, kind: MediaKind.audio, name: 'chanson.mp3', path: '/storage/emulated/0/Music/chanson.mp3', size: 5 << 20, album: 'Album', durationMs: 200000),
             for (var i = 2; i <= songs; i++)
-              MediaEntry(id: 9 + i, kind: MediaKind.audio, name: 'chanson-$i.mp3', path: '/storage/emulated/0/Music/chanson-$i.mp3', size: 5 << 20, durationMs: 180000),
+              MediaEntry(
+                id: 9 + i,
+                kind: MediaKind.audio,
+                name: 'chanson-$i.mp3',
+                path: '/storage/emulated/0/${i < 3 ? 'Music' : 'Download'}/chanson-$i.mp3',
+                size: 5 << 20,
+                album: i < 3 ? 'Single' : 'Live',
+                durationMs: 180000,
+              ),
           ],
           MediaKind.video => [
             for (var i = 1; i <= videos; i++)
-              MediaEntry(id: 100 + i, kind: MediaKind.video, name: 'film-$i.mp4', path: '/storage/emulated/0/DCIM/film-$i.mp4', size: 50 << 20, durationMs: 60000, width: 1920, height: 1080),
+              MediaEntry(
+                id: 100 + i,
+                kind: MediaKind.video,
+                name: 'film-$i.mp4',
+                path: '/storage/emulated/0/DCIM/film-$i.mp4',
+                size: 50 << 20,
+                durationMs: i <= videoDurations.length ? videoDurations[i - 1] : 60000,
+                width: 1920,
+                height: 1080,
+              ),
           ],
         };
   final thumbAsked = <(MediaKind, int)>[];
@@ -709,12 +738,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Vidéos'));
     await tester.pumpAndSettle();
-    expect(find.text('1 min 0 s'), findsOneWidget); // the indexed video keeps its duration
+    expect(find.text('1:00'), findsOneWidget); // the indexed video keeps its compact duration
     await tester.tap(find.byKey(const Key('album-menu')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('album-${_hiddenDir(MediaKind.video)}')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('media--101')), findsOneWidget);
+    expect(find.text('0:00'), findsNothing);
     expect(find.text('0 s'), findsNothing);
   });
 
@@ -732,11 +762,12 @@ void main() {
   testWidgets('WP-8.1b: search, sort and layout ask the platform, from the start of the list', (tester) async {
     final library = _Library();
     await _app(tester, library);
+    expect(find.byKey(const Key('gallery-line')), findsOneWidget); // Apps tab has no album selector
     await tester.ensureVisible(find.text('Musique'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Musique'));
     await tester.pumpAndSettle();
-    expect(find.text("Date · Récent d'abord"), findsOneWidget); // the order, where no album heads the bar
+    expect(find.byKey(const Key('album-menu')), findsOneWidget); // Music shares the album selector
     await tester.ensureVisible(find.text('Photos'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Photos'));
@@ -2484,6 +2515,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(p.opened, [9, 11]);
     expect(find.text('chanson-2.mp3'), findsWidgets);
+  });
+
+  test('#460: formatClock formats media durations compactly', () {
+    expect(formatClock(const Duration(seconds: -5)), '0:00');
+    expect(formatClock(Duration.zero), '0:00');
+    expect(formatClock(const Duration(seconds: 11)), '0:11');
+    expect(formatClock(const Duration(minutes: 1)), '1:00');
+    expect(formatClock(const Duration(minutes: 44, seconds: 4)), '44:04');
+    expect(formatClock(const Duration(hours: 1, minutes: 5, seconds: 9)), '1:05:09');
+  });
+
+  testWidgets('#460: Music tab exposes counted folder selector while preserving track album metadata', (tester) async {
+    final library = _Library(songs: 3);
+    final (_, state) = await _app(tester, library);
+    await tester.ensureVisible(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Musique'));
+    await tester.pumpAndSettle();
+
+    String? textOf(String key) => tester.widget<Text>(find.byKey(Key(key))).data;
+    expect((textOf('album-name'), textOf('album-count')), ('Tout', '3'));
+    expect(find.byKey(const ValueKey('music-9')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-11')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-12')), findsOneWidget);
+    expect(find.textContaining('Album · 3:20'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('album-menu')));
+    await tester.pumpAndSettle();
+    expect(find.text('Dossiers'), findsOneWidget);
+    Finder inRow(String folder, String text) => find.descendant(of: find.byKey(ValueKey('album-$folder')), matching: find.text(text));
+    expect(inRow('', '3 titres'), findsOneWidget);
+    expect(inRow('Music', '2 titres'), findsOneWidget);
+    expect(inRow('Download', '1 titre'), findsOneWidget);
+    expect(find.byKey(const ValueKey('album-Single')), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey('album-Music')), matching: find.byIcon(Icons.music_note_rounded)), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('album-Music')));
+    await tester.pumpAndSettle();
+    expect(library.orders.last, (MediaKind.audio, const MediaOrder(album: 'Music')));
+    expect(find.byKey(const ValueKey('music-9')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-11')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-12')), findsNothing);
+    expect(find.textContaining('Single · 3:00'), findsOneWidget);
+    final name = tester.widget<Text>(find.byKey(const Key('album-name')));
+    expect((name.data, name.style?.color, textOf('album-count')), ('Music', tester.element(find.byKey(const Key('album-name'))).colors.accent, '2'));
+
+    await tester.tap(find.byKey(const Key('select-all')));
+    await tester.pump();
+    expect(state.selection.count, 2);
+  });
+
+  testWidgets('#460: media tiles show compact video durations, discreet open button (44 dp touch target), and lighter resting PickBox', (tester) async {
+    final (_, state) = await _app(tester, _Library(videos: 3, videoDurations: const [11000, 2644000, 3909000]));
+    await tester.ensureVisible(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('0:11'), findsOneWidget);
+    expect(find.text('44:04'), findsOneWidget);
+    expect(find.text('1:05:09'), findsOneWidget);
+    expect(find.text('44 min 4 s'), findsNothing);
+
+    final openFinder = find.byKey(const ValueKey('open-101'));
+    expect(tester.getSize(openFinder), const Size(44, 44));
+    final disc = tester.widget<Container>(find.descendant(of: openFinder, matching: find.byType(Container)).first);
+    expect(disc.constraints, const BoxConstraints.tightFor(width: 24, height: 24));
+
+    // Resting PickBox on an image tile uses softened border before selection, solid accent once selected.
+    final tile = find.byKey(const ValueKey('media-101'));
+    BoxDecoration boxDeco() => tester.widget<AnimatedContainer>(find.descendant(of: tile, matching: find.byType(AnimatedContainer)).first).decoration! as BoxDecoration;
+    final restingBorder = boxDeco().border! as Border;
+    expect(restingBorder.top.width, 1.5);
+    expect(restingBorder.top.color.a, lessThan(0.8));
+
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    final selectedBorder = boxDeco().border! as Border;
+    expect(selectedBorder.top.width, 2);
+    expect(selectedBorder.top.color, tester.element(tile).colors.strong);
+
+    // At 5 columns, the visual disc shrinks further while preserving the 44 dp touch target.
+    state.explorer.setLayout(MediaKind.video, columns: 5);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(openFinder), const Size(44, 44));
+    final compactDisc = tester.widget<Container>(find.descendant(of: openFinder, matching: find.byType(Container)).first);
+    expect(compactDisc.constraints, const BoxConstraints.tightFor(width: 20, height: 20));
   });
 
   test('the plan: descriptors without folders, paths with them, never apps with folders', () {

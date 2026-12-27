@@ -1612,31 +1612,43 @@ class _MediaTile extends StatelessWidget {
             ),
             ),
             if (on) _ByColumns((columns) => DecoratedBox(decoration: BoxDecoration(border: Border.all(color: c.strong, width: columns >= 5 ? 2 : 3)))),
-            // Unknown outside MediaStore (a folder WhatsApp hides): no « 0 s ».
+            // Unknown outside MediaStore (a folder WhatsApp hides): no "0:00".
             if (kind == MediaKind.video && m.durationMs > 0)
               Positioned(
-                left: 4,
-                bottom: 4,
-                child: _Decor(
-                  child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                  decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.72), borderRadius: BorderRadius.circular(6)),
-                  child: _ByColumns(
-                    (columns) => Text(
-                      formatDuration(context, m.durationMs ~/ 1000),
-                      style: TextStyle(color: Colors.white, fontSize: columns >= 4 ? 10 : 11, fontWeight: FontWeight.w700, fontFeatures: tabular),
+                left: 5,
+                bottom: 5,
+                right: 32,
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: _Decor(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.62), borderRadius: BorderRadius.circular(5)),
+                      child: _ByColumns(
+                        (columns) => Text(
+                          formatClock(Duration(milliseconds: m.durationMs)),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Colors.white, fontSize: columns >= 5 ? 9.5 : (columns >= 4 ? 10 : 11), fontWeight: FontWeight.w700, fontFeatures: tabular),
+                        ),
+                      ),
                     ),
-                  ),
                   ),
                 ),
               ),
-            Positioned(right: 5, top: 5, child: _Decor(child: _ByColumns((columns) => PickBox(on: on, onImage: true, size: columns >= 5 ? 18 : 22)))),
+            Positioned(
+              right: 5,
+              top: 5,
+              child: _Decor(child: _ByColumns((columns) => PickBox(on: on, onImage: true, size: columns >= 5 ? 16 : (columns >= 4 ? 18 : 20)))),
+            ),
             // ⤢ opens it, touching it elsewhere picks it: no doubt which (D9, mockup 19).
             Positioned(
               right: 0,
               bottom: 0,
               child: _Decor(
-                child: _OpenButton(key: ValueKey('open-${m.id}'), label: l.openThis(m.name), onImage: true, onOpen: () => _openFromExplorer(context, m)),
+                child: _ByColumns(
+                  (columns) => _OpenButton(key: ValueKey('open-${m.id}'), label: l.openThis(m.name), onImage: true, compact: columns >= 5, onOpen: () => _openFromExplorer(context, m)),
+                ),
               ),
             ),
           ],
@@ -1707,7 +1719,7 @@ class _MediaRow extends StatelessWidget {
                       children: [
                         Text(m.name, style: nameStyle), // in full, on as many lines as it needs
                         Text(
-                          [date, if (kind == MediaKind.video) formatDuration(context, m.durationMs ~/ 1000), formatBytes(context, m.size)].join(' · '),
+                          [date, if (kind == MediaKind.video && m.durationMs > 0) formatClock(Duration(milliseconds: m.durationMs)), formatBytes(context, m.size)].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: detailStyle.copyWith(color: c.muted),
@@ -1804,7 +1816,7 @@ class _MusicListState extends State<_MusicList> with AutomaticKeepAliveClientMix
                                 children: [
                                   Text(m.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
                                   Text(
-                                    [if (m.album.isNotEmpty) m.album, formatDuration(context, m.durationMs ~/ 1000), formatBytes(context, m.size)].join(' · '),
+                                    [if (m.album.isNotEmpty) m.album, if (m.durationMs > 0) formatClock(Duration(milliseconds: m.durationMs)), formatBytes(context, m.size)].join(' · '),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 12, color: c.muted, fontFeatures: tabular),
@@ -2297,20 +2309,24 @@ void _openFromExplorer(BuildContext context, MediaEntry m) {
   if (i >= 0) unawaited(openMedia(context, List.of(items), i, onLeave: grid?._reveal));
 }
 
-/// ⤢ (▶ for a song): opens the player; 44 px to touch, a 30 px round on a picture.
+/// ⤢ (▶ for a song): opens the player; keeps a 44 dp touch target with a discreet disc on images.
 class _OpenButton extends StatelessWidget {
-  const _OpenButton({super.key, required this.label, required this.onOpen, this.icon = Icons.open_in_full_rounded, this.onImage = false});
+  const _OpenButton({super.key, required this.label, required this.onOpen, this.icon = Icons.open_in_full_rounded, this.onImage = false, this.compact = false});
 
   final String label;
   final VoidCallback onOpen;
   final IconData icon;
 
-  /// Over a photo: white on a dark round, readable on any picture.
+  /// Over a photo or video: discreet dark translucent disc tucked in the bottom-right corner.
   final bool onImage;
+
+  /// Tighter visual disc on dense 5-column grids while preserving the 44 dp touch target.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final visual = onImage ? (compact ? 20.0 : 24.0) : 36.0;
     return Semantics(
       button: true,
       label: label,
@@ -2320,14 +2336,22 @@ class _OpenButton extends StatelessWidget {
         onTap: onOpen,
         child: SizedBox.square(
           dimension: 44,
-          child: Center(
-            child: Container(
-              width: onImage ? 30 : 36,
-              height: onImage ? 30 : 36,
-              decoration: onImage
-                  ? BoxDecoration(color: Colors.black.withValues(alpha: 0.55), shape: BoxShape.circle, border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.5))
-                  : BoxDecoration(color: c.surface, shape: BoxShape.circle),
-              child: Icon(icon, size: onImage ? 16 : 20, color: onImage ? Colors.white : c.accent),
+          child: Align(
+            alignment: onImage ? Alignment.bottomRight : Alignment.center,
+            child: Padding(
+              padding: onImage ? const EdgeInsets.only(right: 5, bottom: 5) : EdgeInsets.zero,
+              child: Container(
+                width: visual,
+                height: visual,
+                decoration: onImage
+                    ? BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.48),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.28), width: 0.8),
+                      )
+                    : BoxDecoration(color: c.surface, shape: BoxShape.circle),
+                child: Icon(icon, size: onImage ? (compact ? 12 : 14) : 20, color: onImage ? Colors.white.withValues(alpha: 0.92) : c.accent),
+              ),
             ),
           ),
         ),

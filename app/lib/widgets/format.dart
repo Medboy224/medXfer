@@ -27,3 +27,11 @@ String formatDuration(BuildContext context, int seconds) {
   if (seconds < 3600) return l.durationMinutes('${seconds ~/ 60}', '${seconds % 60}');
   return l.durationHours('${seconds ~/ 3600}', '${(seconds % 3600) ~/ 60}');
 }
+
+/// Compact media clock duration: 0:11, 44:04, 1:05:09.
+String formatClock(Duration d) {
+  final s = d.inSeconds < 0 ? 0 : d.inSeconds;
+  String two(int v) => v.toString().padLeft(2, '0');
+  final h = s ~/ 3600, m = (s % 3600) ~/ 60, sec = s % 60;
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '$m:${two(sec)}';
+}

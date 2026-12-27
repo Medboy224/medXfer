@@ -24,9 +24,12 @@ class PickBox extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: on ? c.strong : (onImage ? Colors.black.withValues(alpha: 0.4) : Colors.transparent),
+        color: on ? c.strong : (onImage ? Colors.black.withValues(alpha: 0.28) : Colors.transparent),
         borderRadius: BorderRadius.circular(size * 0.3),
-        border: Border.all(color: on ? c.strong : (onImage ? Colors.white : c.muted), width: 2),
+        border: Border.all(
+          color: on ? c.strong : (onImage ? Colors.white.withValues(alpha: 0.72) : c.muted),
+          width: on || !onImage ? 2 : 1.5,
+        ),
       ),
       child: on ? Icon(Icons.check_rounded, size: size * 0.62, color: c.onStrong) : null,
     );
