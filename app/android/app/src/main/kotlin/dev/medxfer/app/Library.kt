@@ -132,6 +132,28 @@ class Library(private val activity: Activity) {
         fresh.map { it.toChannelMap() }
     }, done)
 
+    /** Metadata of this running medXfer APK for self-sharing over Web Share (#457). */
+    fun selfApp(done: (Map<String, Any>?, String?) -> Unit) = later({
+        val info = activity.applicationInfo
+        val apk = File(info.sourceDir)
+        val version = try {
+            @Suppress("DEPRECATION")
+            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val abis = apkAbisFromZip(apk).ifEmpty {
+            listOfNotNull(abiFromNativeDir(info.nativeLibraryDir) ?: Build.SUPPORTED_ABIS.firstOrNull())
+        }
+        mapOf(
+            "path" to apk.absolutePath,
+            "size" to apk.length(),
+            "version" to version,
+            "abis" to abis,
+            "split" to (info.splitSourceDirs?.isNotEmpty() == true),
+        )
+    }, done)
+
     private fun updateAppStamps(apps: List<CachedApp>) {
         for (a in apps) appStamps[a.pkg] = a.modifiedMs
     }

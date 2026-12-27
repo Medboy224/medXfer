@@ -14,6 +14,9 @@ import 'package:flutter/services.dart';
 import '../../app.dart';
 import '../../connection/connection.dart';
 import '../../l10n/app_localizations.dart';
+import '../../library/selection.dart';
+import '../../platform/hotspot.dart' show HotspotInfo, WifiBand;
+import '../../platform/library.dart';
 import '../../theme.dart';
 import '../../transfer/web_share.dart';
 import '../../widgets/format.dart';
@@ -53,6 +56,9 @@ class WebShareScreen extends StatefulWidget {
 class _WebShareScreenState extends State<WebShareScreen> {
   late final WebShare _ws = AppScope.of(context, listen: false).state.webShare;
   late final Connection _connection = AppScope.of(context, listen: false).state.connection;
+  SelfAppInfo? _selfApp;
+  bool _addingSelfApk = false;
+  bool _selfApkSplitWarning = false;
 
   @override
   void initState() {
@@ -95,11 +101,44 @@ class _WebShareScreenState extends State<WebShareScreen> {
     }
   }
 
+  bool get _selfApkOffered {
+    final info = _selfApp;
+    if (info == null || info.split || info.path.isEmpty) return false;
+    return _ws.session != null
+        ? _ws.items.any((it) => it.name == info.fileName)
+        : _ws.draft.any((d) => d.pick?.path == info.path);
+  }
+
+  Future<void> _addSelfApk() async {
+    if (_addingSelfApk) return;
+    setState(() => _addingSelfApk = true);
+    try {
+      final library = AppScope.of(context, listen: false).state.library;
+      final info = _selfApp ??= await library.selfApp();
+      if (!mounted || info == null || info.path.isEmpty) return;
+      if (info.split) {
+        setState(() => _selfApkSplitWarning = true);
+        return;
+      }
+      if (_selfApkSplitWarning) setState(() => _selfApkSplitWarning = false);
+      final pick = Pick(path: info.path, name: info.fileName, size: info.size, kind: PickKind.app);
+      if (_ws.session != null) {
+        if (!_ws.items.any((it) => it.name == pick.name)) {
+          await _ws.add(picks: [pick]);
+        }
+      } else {
+        _ws.addPicks([pick]);
+      }
+    } finally {
+      if (mounted) setState(() => _addingSelfApk = false);
+    }
+  }
+
   Future<void> _start() async {
     final hotspot = AppScope.of(context, listen: false).state.connection.myHotspot?.address;
     // The networks of now: one may have gone since the screen opened.
     if (hotspot == null) await _ws.loadNetworks();
-    await _ws.start(address: hotspot);
+    await _ws.start(address: hotspot, onHotspot: hotspot != null);
   }
 
   @override
@@ -148,7 +187,9 @@ class _WebShareScreenState extends State<WebShareScreen> {
   /// Adding, before or during the session.
   Widget _addButtons(BuildContext context) {
     final l = AppLocalizations.of(context);
-    final picker = AppScope.of(context).state.filePicker;
+    final state = AppScope.of(context).state;
+    final picker = state.filePicker;
+    final offered = _selfApkOffered;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -157,7 +198,176 @@ class _WebShareScreenState extends State<WebShareScreen> {
           OutlinedButton.icon(key: const Key('web-share-files'), onPressed: () => unawaited(_pickFiles()), icon: const Icon(Icons.add_rounded), label: Text(l.webShareAddFiles)),
         if (picker.folders)
           OutlinedButton.icon(key: const Key('web-share-folder'), onPressed: () => unawaited(_pickFolder()), icon: const Icon(Icons.create_new_folder_outlined), label: Text(l.webShareAddFolder)),
+        if (state.library.supported)
+          OutlinedButton.icon(
+            key: const Key('web-share-self-apk'),
+            onPressed: _addingSelfApk || offered ? null : () => unawaited(_addSelfApk()),
+            icon: Icon(offered ? Icons.check_rounded : Icons.android_rounded),
+            label: Text(l.webShareAddSelf),
+          ),
       ],
+    );
+  }
+
+  Widget _splitApkWarning(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    return Container(
+      key: const Key('web-share-self-apk-split'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.warn, width: 1.5), borderRadius: BorderRadius.circular(cardRadius)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, size: 20, color: c.warn),
+          const SizedBox(width: 10),
+          Expanded(child: Text(l.webShareSelfSplit, style: const TextStyle(fontSize: 13, height: 1.4))),
+        ],
+      ),
+    );
+  }
+
+  Widget _arm64Note(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    return Container(
+      key: const Key('web-share-self-apk-arm64'),
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(cardRadius)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 18, color: c.muted),
+          const SizedBox(width: 8),
+          Expanded(child: Text(l.webShareSelfArm64Only, style: TextStyle(color: c.muted, fontSize: 12, height: 1.35))),
+        ],
+      ),
+    );
+  }
+
+  bool get _selfApkArm64Only {
+    final info = _selfApp;
+    return _selfApkOffered && info != null && info.abis.length == 1 && info.abis.first == 'arm64-v8a';
+  }
+
+  Widget _wifiCard(BuildContext context, HotspotInfo hotspot, Connection connection) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    final ssid = hotspot.ssid ?? '';
+    final pass = hotspot.passphrase ?? '';
+    final wifiQr = ssid.isNotEmpty ? wifiQrPayload(ssid, pass) : null;
+    final band = hotspot.band ?? (connection.hotspotSlowWifiOff ? WifiBand.ghz24 : null);
+    final canSwitchBand = hotspot.band == WifiBand.ghz5 || connection.hotspotLowBand;
+    return _stepCard(
+      context,
+      key: const Key('web-share-step-wifi'),
+      step: '1',
+      title: l.webShareStepWifi,
+      children: [
+        if (band != null) ...[
+          Row(
+            key: const Key('web-share-hotspot-band'),
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(band == WifiBand.ghz24 ? Icons.wifi_rounded : Icons.speed_rounded, size: 16, color: c.accent),
+              const SizedBox(width: 6),
+              Text(
+                l.hotspotBandLine(switch (band) { WifiBand.ghz24 => l.band24, WifiBand.ghz5 => l.band5, WifiBand.ghz6 => l.band6 }),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (wifiQr != null) ...[
+          Center(child: QrView(key: const Key('web-share-wifi-qr'), data: wifiQr, size: 210)),
+          const SizedBox(height: 10),
+        ],
+        SelectableText(
+          l.webShareNetwork(ssid, pass),
+          key: const Key('web-share-network'),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: c.muted, fontSize: 13),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          key: const Key('web-share-no-internet-hint'),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: c.background, border: Border.all(color: c.warn), borderRadius: BorderRadius.circular(12)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.signal_cellular_off_rounded, size: 18, color: c.warn),
+              const SizedBox(width: 8),
+              Expanded(child: Text(l.webShareNoInternetHint, style: const TextStyle(fontSize: 12, height: 1.35))),
+            ],
+          ),
+        ),
+        if (connection.hotspotSlowWifiOff) ...[
+          const SizedBox(height: 10),
+          Text(l.hotspotWifiOffSlow, style: TextStyle(color: c.muted, fontSize: 12, height: 1.35)),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const Key('web-share-wifi-on'),
+              onPressed: connection.hotspotBusy || _ws.starting ? null : () => unawaited(connection.turnWifiOnForFiveGhz()),
+              icon: const Icon(Icons.wifi_rounded, size: 18),
+              label: Text(l.wifiTurnOn),
+            ),
+          ),
+        ],
+        if (canSwitchBand) ...[
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('web-share-five-ghz'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: !connection.hotspotLowBand,
+            onChanged: connection.hotspotBusy || _ws.starting ? null : (v) => unawaited(connection.setHotspotFiveGhz(v)),
+            title: Text(l.hotspotFiveGhz, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            subtitle: Text(l.hotspotFiveGhzHint, style: const TextStyle(fontSize: 12)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _stepCard(BuildContext context, {required Key key, required String step, required String title, required List<Widget> children}) {
+    final c = context.colors;
+    return Material(
+      key: key,
+      color: c.surface,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: c.border),
+        borderRadius: BorderRadius.circular(cardRadius),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: c.strong, shape: BoxShape.circle),
+                  child: Text(step, style: TextStyle(color: c.onStrong, fontWeight: FontWeight.w800, fontSize: 13)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...children,
+          ],
+        ),
+      ),
     );
   }
 
@@ -195,6 +405,8 @@ class _WebShareScreenState extends State<WebShareScreen> {
           ),
       const SizedBox(height: 8),
       _addButtons(context),
+      if (_selfApkSplitWarning) _splitApkWarning(context),
+      if (_selfApkArm64Only) _arm64Note(context),
       const SizedBox(height: 12),
       SwitchListTile(
         key: const Key('web-share-receive'),
@@ -215,17 +427,25 @@ class _WebShareScreenState extends State<WebShareScreen> {
       // 2026: the core served on the mobile data, or on a cable where the guest was not).
       if (hotspot == null) ..._networkChoice(context),
       // No common Wi-Fi: this device's own network, which the guest joins first (DISC-12).
-      if (hotspot != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(l.webShareNetwork(hotspot.ssid ?? '', hotspot.passphrase ?? ''), key: const Key('web-share-network')),
-        )
-      else if (connection.hotspot.supported)
+      if (hotspot != null) ...[
+        const SizedBox(height: 8),
+        _wifiCard(context, hotspot, connection),
+      ] else if (connection.hotspotBusy) ...[
+        const SizedBox(height: 12),
+        Row(
+          key: const Key('web-share-hotspot-busy'),
+          children: [
+            const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 10),
+            Expanded(child: Text(l.hotspotBusy, style: TextStyle(color: c.muted))),
+          ],
+        ),
+      ] else if (connection.hotspot.supported)
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
             key: const Key('web-share-make-network'),
-            onPressed: connection.hotspotBusy ? null : () => unawaited(connection.startHotspot()),
+            onPressed: () => unawaited(connection.startHotspot()),
             icon: const Icon(Icons.wifi_tethering_rounded),
             label: Text(l.webShareMakeNetwork),
           ),
@@ -320,27 +540,69 @@ class _WebShareScreenState extends State<WebShareScreen> {
   List<Widget> _running(BuildContext context, WebShareSession s) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    final hotspot = AppScope.of(context).state.connection.myHotspot;
+    final connection = AppScope.of(context).state.connection;
+    final hotspot = connection.myHotspot;
     final up = _ws.upload;
     final time = s.expires == null ? null : TimeOfDay.fromDateTime(s.expires!).format(context);
+    final switchingHotspot = hotspot == null && connection.hotspotBusy && _ws.onHotspot;
+    final showTwoSteps = (hotspot != null && (hotspot.ssid?.isNotEmpty ?? false)) || switchingHotspot;
+    final pinWidget = SelectableText(
+      s.pinShown,
+      key: const Key('web-share-pin'),
+      textAlign: TextAlign.center,
+      style: titleStyle(40, weight: FontWeight.w900, color: c.accent).copyWith(letterSpacing: 2, fontFeatures: tabular),
+    );
     return [
-      Center(child: SizedBox.square(dimension: 240, child: QrView(key: const Key('web-share-qr'), data: s.url))),
-      const SizedBox(height: 8),
-      Text(l.webShareScan, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
-      const SizedBox(height: 12),
-      Text(l.webShareOrType(s.address), textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
-      const SizedBox(height: 4),
-      SelectableText(
-        s.pinShown,
-        key: const Key('web-share-pin'),
-        textAlign: TextAlign.center,
-        style: titleStyle(40, weight: FontWeight.w900, color: c.accent).copyWith(letterSpacing: 2, fontFeatures: tabular),
-      ),
-      const SizedBox(height: 8),
-      if (hotspot != null)
-        Text(l.webShareNetwork(hotspot.ssid ?? '', hotspot.passphrase ?? ''), textAlign: TextAlign.center)
-      else
-        Text(_sameNetwork(l, s.kind), key: const Key('web-share-same-network'), textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+      if (showTwoSteps) ...[
+        if (hotspot != null)
+          _wifiCard(context, hotspot, connection)
+        else
+          _stepCard(
+            context,
+            key: const Key('web-share-step-wifi'),
+            step: '1',
+            title: l.webShareStepWifi,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 10),
+                  Text(l.hotspotBusy, style: TextStyle(color: c.muted)),
+                ],
+              ),
+            ],
+          ),
+        const SizedBox(height: 12),
+        _stepCard(
+          context,
+          key: const Key('web-share-step-open'),
+          step: '2',
+          title: l.webShareStepOpen,
+          children: [
+            Center(child: QrView(key: const Key('web-share-qr'), data: s.url, size: 210)),
+            const SizedBox(height: 10),
+            Text(l.webShareScan, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 10),
+            Text(l.webShareOrType(s.address), textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+            const SizedBox(height: 4),
+            pinWidget,
+          ],
+        ),
+      ] else ...[
+        Center(child: SizedBox.square(dimension: 240, child: QrView(key: const Key('web-share-qr'), data: s.url))),
+        const SizedBox(height: 8),
+        Text(l.webShareScan, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 12),
+        Text(l.webShareOrType(s.address), textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+        const SizedBox(height: 4),
+        pinWidget,
+        const SizedBox(height: 8),
+        if (hotspot != null)
+          Text(l.webShareNetwork(hotspot.ssid ?? '', hotspot.passphrase ?? ''), textAlign: TextAlign.center)
+        else
+          Text(_sameNetwork(l, s.kind), key: const Key('web-share-same-network'), textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+      ],
       const SizedBox(height: 16),
       // What the guest is offered: added or withdrawn at any time (real test of 10 November 2026).
       Text(l.webShareOffered, style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -359,6 +621,8 @@ class _WebShareScreenState extends State<WebShareScreen> {
           ),
       const SizedBox(height: 6),
       _addButtons(context),
+      if (_selfApkSplitWarning) _splitApkWarning(context),
+      if (_selfApkArm64Only) _arm64Note(context),
       if (_ws.error case final error?) Text(_failure(l, error), style: TextStyle(color: c.danger, fontSize: 13)),
       const SizedBox(height: 16),
       // The warning every guest meets: said before it surprises (gate G5).

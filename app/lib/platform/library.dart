@@ -88,6 +88,45 @@ class AppEntry {
   final bool split;
 }
 
+/// Metadata of this running medXfer APK so Web Share can offer it to guests (#457).
+class SelfAppInfo {
+  const SelfAppInfo({
+    required this.path,
+    required this.size,
+    required this.version,
+    this.abis = const [],
+    this.split = false,
+  });
+
+  factory SelfAppInfo.fromMap(Map<Object?, Object?> m) => SelfAppInfo(
+    path: '${m['path'] ?? ''}',
+    size: (m['size'] as num?)?.toInt() ?? 0,
+    version: '${m['version'] ?? ''}',
+    abis: [for (final a in (m['abis'] as List?) ?? const []) '$a'],
+    split: m['split'] == true,
+  );
+
+  final String path;
+  final int size;
+  final String version;
+  final List<String> abis;
+  final bool split;
+
+  /// Explicit APK filename offered to the guest: `medXfer-<version>-<abi>.apk`.
+  String get fileName {
+    final v = _safeToken(version);
+    final abi = abis.length > 1
+        ? 'universal'
+        : abis.length == 1
+        ? _safeToken(abis.first)
+        : '';
+    final parts = ['medXfer', if (v.isNotEmpty) v, if (abi.isNotEmpty) abi];
+    return '${parts.join('-')}.apk';
+  }
+
+  static String _safeToken(String s) => s.trim().replaceAll(RegExp(r'[^A-Za-z0-9._+-]+'), '-').replaceAll(RegExp(r'^-+|-+$'), '');
+}
+
 class MediaEntry {
   const MediaEntry({
     required this.id,
@@ -157,6 +196,7 @@ abstract interface class Library {
   bool get supported;
 
   Future<List<AppEntry>> apps();
+  Future<SelfAppInfo?> selfApp();
   Future<Uint8List?> appIcon(String package, int size);
 
   /// One page, in [order] (newest first by default).
@@ -217,6 +257,8 @@ class NoLibrary implements Library {
   bool get supported => false;
   @override
   Future<List<AppEntry>> apps() async => const [];
+  @override
+  Future<SelfAppInfo?> selfApp() async => null;
   @override
   Future<Uint8List?> appIcon(String package, int size) async => null;
   @override
@@ -297,6 +339,12 @@ class AndroidLibrary implements Library {
   Future<List<AppEntry>> apps() async => [
     for (final m in await platformChannel.invokeListMethod<Map<Object?, Object?>>('libApps') ?? const []) AppEntry.fromMap(m),
   ];
+
+  @override
+  Future<SelfAppInfo?> selfApp() async {
+    final m = await platformChannel.invokeMapMethod<Object?, Object?>('libSelfApp');
+    return m == null ? null : SelfAppInfo.fromMap(m);
+  }
 
   @override
   Future<Uint8List?> appIcon(String package, int size) => platformChannel.invokeMethod<Uint8List>('libAppIcon', {'package': package, 'size': size});

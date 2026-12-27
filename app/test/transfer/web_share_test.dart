@@ -195,4 +195,57 @@ void main() {
     await ws.start();
     expect(core.calls.last.payload['addr'], '192.168.81.175');
   });
+
+  test('#457: wifiQrPayload formats standard Wi-Fi QR and escapes special characters', () {
+    expect(wifiQrPayload('DIRECT-AB-medXfer', 'ABCD1234EFGH'), 'WIFI:T:WPA;S:DIRECT-AB-medXfer;P:ABCD1234EFGH;;');
+    expect(
+      wifiQrPayload(r'Net;Name,1:2\3"4', r'P\a;s,s:w"d'),
+      r'WIFI:T:WPA;S:Net\;Name\,1\:2\\3\"4;P:P\\a\;s\,s\:w\"d;;',
+    );
+    expect(wifiQrPayload('OpenNet', ''), 'WIFI:T:nopass;S:OpenNet;;');
+  });
+
+  test('#457: rebind restarts Web Share on a new hotspot IP without losing picks or closing on replacement event', () async {
+    var fd = 90;
+    final core = FakeCore()
+      ..on('web_share_start', (p) {
+        final addr = '${p['addr'] ?? '192.168.49.1'}';
+        return FakeAnswer(
+          broadcast: addr == '192.168.43.1' ? const [CoreEvent('web_share_closed', data: {'reason': 'stopped'})] : const [],
+          replies: [
+            CoreEvent('web_share_started', data: {
+              ..._started.map,
+              'addr': addr,
+              'url': 'https://$addr:19999/s#t=abcdef0123456789abcdef0123456789',
+              'items': [
+                {'id': '0', 'name': 'p.jpg', 'size': 5, 'folder': false},
+              ],
+            }),
+          ],
+        );
+      })
+      ..on('web_share_stop', (_) => const FakeAnswer(broadcast: [CoreEvent('web_share_closed', data: {'reason': 'stopped'})]));
+    final ws = WebShare(
+      core,
+      openPicks: (picks) async => (paths: const <String>[], files: [for (final p in picks) OpenFile(fd: ++fd, name: p.name)]),
+    );
+    addTearDown(ws.dispose);
+    ws.addPicks(const [_photo]);
+    await ws.start(address: '192.168.49.1', onHotspot: true);
+    expect((ws.session!.ip, ws.onHotspot), ('192.168.49.1', true));
+
+    await ws.rebind('192.168.43.1');
+    await _settle();
+    expect(ws.active, isTrue);
+    expect(ws.session!.ip, '192.168.43.1');
+    expect(ws.session!.address, 'https://192.168.43.1:19999');
+    expect(core.calls.last.payload['addr'], '192.168.43.1');
+    expect(core.calls.last.payload['items'], [
+      {'fd': 92, 'name': 'p.jpg'},
+    ]);
+
+    await ws.stop();
+    await _settle();
+    expect((ws.session, ws.onHotspot), (null, false));
+  });
 }

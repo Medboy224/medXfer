@@ -246,6 +246,7 @@ class MainActivity : FlutterActivity() {
                     "hotspotJoinedNetwork" -> result.success(join.network)
                     // The explorer by categories (WP-B.9).
                     "libApps" -> library.apps { v, e -> reply(result, v, e) }
+                    "libSelfApp" -> library.selfApp { v, e -> reply(result, v, e) }
                     "libAppIcon" -> library.appIcon(call.argument<String>("package") ?: "", call.argument<Int>("size") ?: 96) { v, e -> reply(result, v, e) }
                     "libMedia" -> library.media(
                         call.argument<String>("kind") ?: "images", call.argument<Int>("offset") ?: 0, call.argument<Int>("limit") ?: 200,

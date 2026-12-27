@@ -155,11 +155,19 @@ class AppState extends ChangeNotifier {
   }
 
   bool _hadHotspot = false;
+  HotspotInfo? _lastHotspot;
 
   void _watchHotspot() {
-    final has = connection.myHotspot != null;
+    final mine = connection.myHotspot;
+    final has = mine != null;
     if (has && !_hadHotspot && firewall.firewall is! NoFirewall) unawaited(firewall.check());
     _hadHotspot = has;
+    final prev = _lastHotspot;
+    _lastHotspot = mine;
+    if (mine != null && !identical(mine, prev) && webShare.session != null && webShare.onHotspot) {
+      final addr = mine.address;
+      if (addr != null && addr.isNotEmpty) unawaited(webShare.rebind(addr));
+    }
   }
 
   bool _webShareRan = false;
