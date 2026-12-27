@@ -158,7 +158,8 @@ class Library(private val activity: Activity) {
             return@later withSizes(pageOf(hiddenRows(kind, dir), offset, limit, sort, descending, search), sizes) { sizeOf(kind, it) }
         }
         val uri = collection(kind)
-        val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        val folder = MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else folder
         @Suppress("DEPRECATION") // DATA: the path, readable with the access to the media (Android 11+)
         val columns = mutableListOf(
             MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA,
@@ -184,11 +185,16 @@ class Library(private val activity: Activity) {
             val whereArgs = mutableListOf<String>()
             if (search.isNotBlank()) {
                 val like = "%" + search.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\')")
-                whereArgs.addAll(listOf(like, like))
+                if (kind == "audio") {
+                    where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $album LIKE ? ESCAPE '\\' OR $folder LIKE ? ESCAPE '\\')")
+                    whereArgs.addAll(listOf(like, like, like))
+                } else {
+                    where.add("(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\' OR $folder LIKE ? ESCAPE '\\')")
+                    whereArgs.addAll(listOf(like, like))
+                }
             }
             if (inAlbum.isNotEmpty()) {
-                where.add("$album = ?")
+                where.add("$folder = ?")
                 whereArgs.add(inAlbum)
             }
             if (where.isNotEmpty()) {
@@ -202,16 +208,15 @@ class Library(private val activity: Activity) {
     }, done)
 
     /**
-     * The albums of a kind of media (the folders of photos and videos, the albums of music): each
-     * name once, its key for [media] (the name; a hidden folder's path), how many media it holds,
-     * and the newest one's id for its cover; the album of the newest media first. Media without an
-     * album are left out. The folders WhatsApp hides from MediaStore come too, marked hidden.
+     * Media folders for [kind] (images, video, audio) grouped by MediaStore BUCKET_DISPLAY_NAME:
+     * each folder once, its key for [media], item count, and newest cover id; newest first.
+     * Folders hidden by WhatsApp's .nomedia are appended and marked hidden.
      */
     fun albums(kind: String, done: (List<Map<String, Any?>>?, String?) -> Unit) = later({
-        val album = if (kind == "audio") MediaStore.Audio.Media.ALBUM else MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        val folder = MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
         val found = LinkedHashMap<String, LongArray>() // name -> (count, cover's id, its date)
         activity.contentResolver.query(
-            collection(kind), arrayOf(MediaStore.MediaColumns._ID, album, MediaStore.MediaColumns.DATE_MODIFIED), null, null,
+            collection(kind), arrayOf(MediaStore.MediaColumns._ID, folder, MediaStore.MediaColumns.DATE_MODIFIED), null, null,
             "${MediaStore.MediaColumns.DATE_MODIFIED} DESC",
         )?.use { c ->
             while (c.moveToNext()) {

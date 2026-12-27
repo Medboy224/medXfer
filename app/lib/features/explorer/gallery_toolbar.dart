@@ -221,9 +221,10 @@ class _AlbumButton extends StatelessWidget {
         ? _total(albums)
         : album?.count ?? 0;
     final name = shown.isEmpty ? l.allAlbums : album?.name ?? shown;
+    final countLabel = count == null ? '' : _countOf(l, kind, count);
     return Semantics(
       button: true,
-      label: l.albumLabel(name, count == null ? '' : _countOf(l, kind, count)),
+      label: kind == MediaKind.audio ? l.folderLabel(name, countLabel) : l.albumLabel(name, countLabel),
       excludeSemantics: true,
       child: SizedBox(
         height: 44,
@@ -312,7 +313,10 @@ class _AlbumSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(padding: const EdgeInsets.fromLTRB(20, 16, 20, 8), child: Text(l.albums, style: titleStyle(16))),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                child: Text(kind == MediaKind.audio ? l.catFolders : l.albums, style: titleStyle(16)),
+              ),
               Flexible(
                 child: RadioGroup<String>(
                   groupValue: o.album,

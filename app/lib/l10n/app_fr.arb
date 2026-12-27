@@ -174,6 +174,7 @@
   "allAlbums": "Tout",
   "albums": "Albums",
   "albumLabel": "Album : {name}, {count}",
+  "folderLabel": "Dossier : {name}, {count}",
   "albumPhotos": "{count, plural, =1{1 photo} other{{count} photos}}",
   "albumVideos": "{count, plural, =1{1 vidéo} other{{count} vidéos}}",
   "albumAudio": "{count, plural, =1{1 titre} other{{count} titres}}",

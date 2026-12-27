@@ -117,24 +117,32 @@ class _Library implements Library {
   ];
   @override
   Future<Uint8List?> appIcon(String package, int size) async => null;
+  /// Folder key used for grouping/filtering: audio uses parent folder (matching MediaStore BUCKET_DISPLAY_NAME).
+  static String _bucketOf(MediaEntry m) {
+    if (m.kind != MediaKind.audio) return m.album;
+    final parts = m.path.split('/');
+    return parts.length >= 2 ? parts[parts.length - 2] : '';
+  }
+
   @override
   Future<List<MediaEntry>> media(MediaKind kind, {int offset = 0, int limit = 200, MediaOrder order = const MediaOrder()}) async {
     if (offset == 0) orders.add((kind, order));
     if (order.album == _hiddenDir(kind)) return offset > 0 ? const [] : hidden[kind] ?? const [];
     return [
       for (final m in _media(kind, offset, order))
-        if (order.album.isEmpty || m.album == order.album) m,
+        if (order.album.isEmpty || _bucketOf(m) == order.album) m,
     ];
   }
 
-  /// Each album once, its count, its first media as its cover.
+  /// Each folder once, its count, its first media as its cover.
   @override
   Future<List<MediaAlbum>> albums(MediaKind kind) async {
     final found = <String, MediaAlbum>{};
     for (final m in _media(kind, 0, const MediaOrder())) {
-      if (m.album.isEmpty) continue;
-      final had = found[m.album];
-      found[m.album] = MediaAlbum(name: m.album, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
+      final bucket = _bucketOf(m);
+      if (bucket.isEmpty) continue;
+      final had = found[bucket];
+      found[bucket] = MediaAlbum(name: bucket, count: (had?.count ?? 0) + 1, cover: had?.cover ?? m.id);
     }
     final out = hidden[kind] ?? const [];
     return [
@@ -164,7 +172,15 @@ class _Library implements Library {
           MediaKind.audio => [
             const MediaEntry(id: 9, kind: MediaKind.audio, name: 'chanson.mp3', path: '/storage/emulated/0/Music/chanson.mp3', size: 5 << 20, album: 'Album', durationMs: 200000),
             for (var i = 2; i <= songs; i++)
-              MediaEntry(id: 9 + i, kind: MediaKind.audio, name: 'chanson-$i.mp3', path: '/storage/emulated/0/Music/chanson-$i.mp3', size: 5 << 20, album: i < 3 ? 'Album' : 'Download', durationMs: 180000),
+              MediaEntry(
+                id: 9 + i,
+                kind: MediaKind.audio,
+                name: 'chanson-$i.mp3',
+                path: '/storage/emulated/0/${i < 3 ? 'Music' : 'Download'}/chanson-$i.mp3',
+                size: 5 << 20,
+                album: i < 3 ? 'Single' : 'Live',
+                durationMs: 180000,
+              ),
           ],
           MediaKind.video => [
             for (var i = 1; i <= videos; i++)
@@ -2510,7 +2526,7 @@ void main() {
     expect(formatClock(const Duration(hours: 1, minutes: 5, seconds: 9)), '1:05:09');
   });
 
-  testWidgets('#460: Music tab exposes counted album selector and filters selection', (tester) async {
+  testWidgets('#460: Music tab exposes counted folder selector while preserving track album metadata', (tester) async {
     final library = _Library(songs: 3);
     final (_, state) = await _app(tester, library);
     await tester.ensureVisible(find.text('Musique'));
@@ -2523,24 +2539,27 @@ void main() {
     expect(find.byKey(const ValueKey('music-9')), findsOneWidget);
     expect(find.byKey(const ValueKey('music-11')), findsOneWidget);
     expect(find.byKey(const ValueKey('music-12')), findsOneWidget);
-    expect(find.textContaining('3:20'), findsOneWidget);
+    expect(find.textContaining('Album · 3:20'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('album-menu')));
     await tester.pumpAndSettle();
-    Finder inRow(String album, String text) => find.descendant(of: find.byKey(ValueKey('album-$album')), matching: find.text(text));
+    expect(find.text('Dossiers'), findsOneWidget);
+    Finder inRow(String folder, String text) => find.descendant(of: find.byKey(ValueKey('album-$folder')), matching: find.text(text));
     expect(inRow('', '3 titres'), findsOneWidget);
-    expect(inRow('Album', '2 titres'), findsOneWidget);
+    expect(inRow('Music', '2 titres'), findsOneWidget);
     expect(inRow('Download', '1 titre'), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const ValueKey('album-Album')), matching: find.byIcon(Icons.music_note_rounded)), findsOneWidget);
+    expect(find.byKey(const ValueKey('album-Single')), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey('album-Music')), matching: find.byIcon(Icons.music_note_rounded)), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('album-Album')));
+    await tester.tap(find.byKey(const ValueKey('album-Music')));
     await tester.pumpAndSettle();
-    expect(library.orders.last, (MediaKind.audio, const MediaOrder(album: 'Album')));
+    expect(library.orders.last, (MediaKind.audio, const MediaOrder(album: 'Music')));
     expect(find.byKey(const ValueKey('music-9')), findsOneWidget);
     expect(find.byKey(const ValueKey('music-11')), findsOneWidget);
     expect(find.byKey(const ValueKey('music-12')), findsNothing);
+    expect(find.textContaining('Single · 3:00'), findsOneWidget);
     final name = tester.widget<Text>(find.byKey(const Key('album-name')));
-    expect((name.data, name.style?.color, textOf('album-count')), ('Album', tester.element(find.byKey(const Key('album-name'))).colors.accent, '2'));
+    expect((name.data, name.style?.color, textOf('album-count')), ('Music', tester.element(find.byKey(const Key('album-name'))).colors.accent, '2'));
 
     await tester.tap(find.byKey(const Key('select-all')));
     await tester.pump();
