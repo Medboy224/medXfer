@@ -20,6 +20,7 @@ import '../../library/explorer.dart';
 import '../viewer/open_media.dart';
 import '../viewer/pdf_screen.dart';
 import 'grid_layout.dart';
+import 'item_info_sheet.dart';
 import '../../platform/library.dart';
 import '../../theme.dart';
 import '../../widgets/format.dart';
@@ -432,6 +433,7 @@ class _AppsTabState extends State<AppsTab> with AutomaticKeepAliveClientMixin {
               child: InkWell(
               key: ValueKey('app-${a.package}'),
               borderRadius: BorderRadius.circular(16),
+              onLongPress: () => unawaited(showAppInfoSheet(context, a)),
               onTap: () {
                 state.selection.toggle(pick);
                 // Installed in parts (Play's splits): said when picked, in words.
@@ -1583,6 +1585,9 @@ class _MediaTile extends StatelessWidget {
       child: GestureDetector(
         key: ValueKey('media-${m.id}'),
         onTap: () => state.selection.toggle(pick),
+        onLongPress: () {
+          if (!explorerPinching.value) unawaited(showMediaInfoSheet(context, m));
+        },
         // Half the line between two photos, drawn outside: two neighbours make it whole, and a
         // short row leaves no coloured cell after its last photo.
         child: DecoratedBox(
@@ -1698,6 +1703,7 @@ class _MediaRow extends StatelessWidget {
           key: ValueKey('media-${m.id}'),
           borderRadius: BorderRadius.circular(14),
           onTap: () => state.selection.toggle(pick),
+          onLongPress: () => unawaited(showMediaInfoSheet(context, m)),
           child: Semantics(
             toggled: on,
             child: Padding(
@@ -1801,6 +1807,7 @@ class _MusicListState extends State<_MusicList> with AutomaticKeepAliveClientMix
                     key: ValueKey('music-${m.id}'),
                     borderRadius: BorderRadius.circular(16),
                     onTap: () => state.selection.toggle(pick),
+                    onLongPress: () => unawaited(showMediaInfoSheet(context, m)),
                     child: Semantics(
                       toggled: on,
                       child: Padding(
@@ -1900,6 +1907,12 @@ IconData _iconOf(FileEntry e) {
 
 class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin {
   bool? _allFiles;
+  final _folderScroll = ScrollController();
+  final _highlightedKey = GlobalKey();
+  int _scrolledEpoch = 0;
+  Timer? _highlightTimer;
+
+  static const _estimatedRowHeight = 70.0;
 
   @override
   bool get wantKeepAlive => true;
@@ -1910,12 +1923,50 @@ class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin 
     unawaited(_check());
   }
 
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    _folderScroll.dispose();
+    super.dispose();
+  }
+
   Future<void> _check() async {
     final state = AppScope.of(context, listen: false).state;
     final granted = await state.storage.allFiles();
     if (!mounted) return;
     setState(() => _allFiles = granted);
-    if (granted && state.explorer.entries == null) await state.explorer.open(state.explorer.dir);
+    if (granted && state.explorer.entries == null && !state.explorer.dirLoading) {
+      await state.explorer.open(state.explorer.dir);
+    }
+  }
+
+  void _scheduleReveal(Explorer ex, List<FileEntry> entries) {
+    final target = ex.highlightedPath;
+    if (target == null || _scrolledEpoch == ex.highlightEpoch) return;
+    _scrolledEpoch = ex.highlightEpoch;
+    final idx = entries.indexWhere((e) => normalizePath(e.path) == target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _highlightTimer?.cancel();
+      _highlightTimer = Timer(const Duration(milliseconds: 3500), () {
+        if (mounted) ex.clearHighlight();
+      });
+      if (idx < 0 || !_folderScroll.hasClients) return;
+      final ctx = _highlightedKey.currentContext;
+      if (ctx != null) {
+        unawaited(Scrollable.ensureVisible(ctx, alignment: 0.35, duration: const Duration(milliseconds: 200), curve: Curves.easeOutCubic));
+        return;
+      }
+      final pos = _folderScroll.position;
+      final approx = (idx * _estimatedRowHeight - pos.viewportDimension * 0.35).clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble();
+      _folderScroll.jumpTo(approx);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final targetCtx = _highlightedKey.currentContext;
+        if (mounted && targetCtx != null) {
+          unawaited(Scrollable.ensureVisible(targetCtx, alignment: 0.35, duration: const Duration(milliseconds: 180), curve: Curves.easeOutCubic));
+        }
+      });
+    });
   }
 
   @override
@@ -1993,6 +2044,7 @@ class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin 
     final entries = ex.entries;
     final parent = ex.parent;
     final shown = ex.dir.replaceFirst(state.library.storageRoot, '').replaceAll('/', ' › ');
+    if (entries != null) _scheduleReveal(ex, entries);
     return Column(
       children: [
         ListTile(
@@ -2016,13 +2068,20 @@ class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin 
               ? _Message(text: ex.dirError ?? l.nothingHere)
               : ListView.builder(
                   key: ValueKey('files-list:${ex.dir}'), // a new folder opens at its top
+                  controller: _folderScroll,
                   padding: EdgeInsets.fromLTRB(8, 0, 8, bottomRoom(context)),
                   itemCount: entries.length,
-                  itemBuilder: (context, i) => _FileRow(
-                    entry: entries[i],
-                    onOpen: () => unawaited(ex.open(entries[i].path)),
-                    onPlay: _openerOf(context, entries, entries[i]),
-                  ),
+                  itemBuilder: (context, i) {
+                    final item = entries[i];
+                    final highlighted = ex.highlightedPath != null && normalizePath(item.path) == ex.highlightedPath;
+                    return _FileRow(
+                      key: highlighted ? _highlightedKey : null,
+                      entry: item,
+                      highlighted: highlighted,
+                      onOpen: () => unawaited(ex.open(item.path)),
+                      onPlay: _openerOf(context, entries, item),
+                    );
+                  },
                 ),
         ),
       ],
@@ -2119,7 +2178,7 @@ Future<void> _openFromFiles(BuildContext context, List<FileEntry> shown, FileEnt
 
 /// One file or folder: its thumbnail or icon, name, size; a box to pick it.
 class _FileRow extends StatelessWidget {
-  const _FileRow({required this.entry, this.onOpen, this.onPlay, this.showFolder = false});
+  const _FileRow({super.key, required this.entry, this.onOpen, this.onPlay, this.showFolder = false, this.highlighted = false});
 
   final FileEntry entry;
   final VoidCallback? onOpen;
@@ -2130,6 +2189,9 @@ class _FileRow extends StatelessWidget {
 
   /// In a category, where the file is.
   final bool showFolder;
+
+  /// Visually highlighted after jumping from History or an item info sheet (#460).
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
@@ -2159,8 +2221,12 @@ class _FileRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
-        color: on ? c.soft : Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
+        key: highlighted ? ValueKey('file-highlighted-${e.name}') : null,
+        color: highlighted ? c.accent.withValues(alpha: 0.16) : (on ? c.soft : Colors.transparent),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: highlighted ? BorderSide(color: c.accent, width: 2) : BorderSide.none,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -2168,6 +2234,7 @@ class _FileRow extends StatelessWidget {
                 key: ValueKey('file-${e.name}'),
                 borderRadius: BorderRadius.circular(16),
                 onTap: open ? onOpen : toggle,
+                onLongPress: () => unawaited(showFileInfoSheet(context, e, allowShowInFiles: showFolder)),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
                   child: Row(

@@ -27,6 +27,7 @@ import 'package:medxfer/platform/app_exit.dart';
 import 'package:medxfer/platform/screen_controls.dart';
 import 'package:medxfer/platform/file_picker.dart';
 import 'package:medxfer/platform/folders.dart';
+import 'package:medxfer/platform/open_folder.dart';
 import 'package:medxfer/widgets/format.dart' show formatClock;
 import 'package:medxfer/widgets/v4.dart';
 import 'package:medxfer/platform/library.dart';
@@ -44,9 +45,25 @@ class _TestFolders implements Folders {
 }
 
 class _Storage extends NoReceiveStorage {
-  const _Storage();
+  const _Storage({this.granted = true});
+
+  final bool granted;
+
   @override
   bool get supported => true;
+
+  @override
+  Future<bool> allFiles() async => granted;
+}
+
+class _SpyFolderOpener implements FolderOpener {
+  final opened = <String>[];
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<void> open(String folder) async => opened.add(folder);
 }
 
 /// A 1×1 PNG: a thumbnail that decodes.
@@ -71,7 +88,25 @@ List<MediaEntry> _received(MediaKind kind, int n) => [
 
 /// A phone with two apps, three photos, a song, and a folder.
 class _Library implements Library {
-  _Library({this.photos = 3, this.long = false, this.sizes = const [], this.videos = 0, this.videoDurations = const [], this.songs = 1, this.documents = 1, this.thumbs = false, this.daily = false});
+  _Library({
+    this.photos = 3,
+    this.long = false,
+    this.sizes = const [],
+    this.videos = 0,
+    this.videoDurations = const [],
+    this.songs = 1,
+    this.documents = 1,
+    this.thumbs = false,
+    this.daily = false,
+    this.extraDirs = const {},
+    this.missingDirs = const {},
+  });
+
+  /// Additional folders served by [listDir] for Files navigation tests.
+  final Map<String, List<FileEntry>> extraDirs;
+
+  /// Folders for which [listDir] throws (simulating a deleted directory).
+  final Set<String> missingDirs;
 
   /// Each photo on a day of its own, the latest first: as many days as photos.
   final bool daily;
@@ -239,24 +274,29 @@ class _Library implements Library {
   @override
   String get storageRoot => '/storage/emulated/0';
   @override
-  Future<List<FileEntry>> listDir(String path) async => path == storageRoot
-      ? const [
-          FileEntry(name: 'DCIM', path: '/storage/emulated/0/DCIM', dir: true, size: 0),
-          FileEntry(name: 'Camera', path: '/storage/emulated/0/DCIM/Camera', dir: true, size: 0),
-        ]
-      : path.endsWith('/Camera')
-      ? const [
-          FileEntry(name: 'IMG_1.jpg', path: '/storage/emulated/0/DCIM/Camera/IMG_1.jpg', dir: false, size: 10),
-          FileEntry(name: 'shot.heic', path: '/storage/emulated/0/DCIM/Camera/shot.heic', dir: false, size: 20),
-        ]
-      : path.endsWith('/DCIM')
-      ? const [
-          FileEntry(name: 'known.jpg', path: '/storage/emulated/0/DCIM/known.jpg', dir: false, size: 10),
-          FileEntry(name: 'clip.mp4', path: '/storage/emulated/0/DCIM/clip.mp4', dir: false, size: 20),
-          FileEntry(name: 'other.jpg', path: '/storage/emulated/0/DCIM/other.jpg', dir: false, size: 30),
-          FileEntry(name: 'notes.txt', path: '/storage/emulated/0/DCIM/notes.txt', dir: false, size: 40),
-        ]
-      : const [];
+  Future<List<FileEntry>> listDir(String path) async {
+    if (missingDirs.contains(path)) throw StateError('cannot read $path');
+    final extra = extraDirs[path];
+    if (extra != null) return extra;
+    return path == storageRoot
+        ? const [
+            FileEntry(name: 'DCIM', path: '/storage/emulated/0/DCIM', dir: true, size: 0),
+            FileEntry(name: 'Camera', path: '/storage/emulated/0/DCIM/Camera', dir: true, size: 0),
+          ]
+        : path.endsWith('/Camera')
+        ? const [
+            FileEntry(name: 'IMG_1.jpg', path: '/storage/emulated/0/DCIM/Camera/IMG_1.jpg', dir: false, size: 10),
+            FileEntry(name: 'shot.heic', path: '/storage/emulated/0/DCIM/Camera/shot.heic', dir: false, size: 20),
+          ]
+        : path.endsWith('/DCIM')
+        ? const [
+            FileEntry(name: 'known.jpg', path: '/storage/emulated/0/DCIM/known.jpg', dir: false, size: 10),
+            FileEntry(name: 'clip.mp4', path: '/storage/emulated/0/DCIM/clip.mp4', dir: false, size: 20),
+            FileEntry(name: 'other.jpg', path: '/storage/emulated/0/DCIM/other.jpg', dir: false, size: 30),
+            FileEntry(name: 'notes.txt', path: '/storage/emulated/0/DCIM/notes.txt', dir: false, size: 40),
+          ]
+        : const [];
+  }
   @override
   Future<Uint8List?> fileThumbnail(String path, int px) async => null;
 
@@ -596,14 +636,18 @@ Future<(FakeCore, AppState)> _app(
   OpenWith openWith = const NoOpenWith(),
   ScreenControls screen = const NoScreenControls(),
   PdfReader pdf = const NoPdfReader(),
+  ReceiveStorage storage = const _Storage(),
+  FolderOpener folderOpener = const NoFolderOpener(),
+  HistoryStore? history,
 }) async {
   final core = FakeCore()..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy'})]));
   final state = AppState(
     core: core,
     folders: const _TestFolders(),
     library: library,
-    storage: const _Storage(),
-    history: MemoryHistoryStore(),
+    storage: storage,
+    folderOpener: folderOpener,
+    history: history ?? MemoryHistoryStore(),
     players: players,
     openWith: openWith,
     screen: screen,
@@ -2602,6 +2646,186 @@ void main() {
     expect(tester.getSize(openFinder), const Size(44, 44));
     final compactDisc = tester.widget<Container>(find.descendant(of: openFinder, matching: find.byType(Container)).first);
     expect(compactDisc.constraints, const BoxConstraints.tightFor(width: 20, height: 20));
+  });
+
+  testWidgets('#460: long-press shows item info sheet across Apps, Photos, Videos, Music, and Files', (tester) async {
+    final library = _Library(
+      photos: 2,
+      sizes: const [(1920, 1080)],
+      videos: 1,
+      songs: 1,
+      extraDirs: const {
+        '/storage/emulated/0/Documents': [
+          FileEntry(name: 'rapport.pdf', path: '/storage/emulated/0/Documents/rapport.pdf', dir: false, size: 2 << 20),
+        ],
+      },
+    );
+    final (_, state) = await _app(tester, library);
+
+    // 1. Apps tab: package, size, split warning, path, no "Show in Files" (outside storage root).
+    await tester.longPress(find.byKey(const ValueKey('app-com.maps')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('item-info-sheet')), findsOneWidget);
+    expect(find.text("Infos sur l'application"), findsOneWidget);
+    expect(find.text('com.maps'), findsOneWidget);
+    expect(find.text('/data/app/com.maps/base.apk'), findsOneWidget);
+    expect(find.byKey(const Key('info-show-in-files')), findsNothing);
+    await tester.tap(find.byKey(const Key('info-copy-path')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('item-info-sheet')), findsNothing);
+    expect(find.text('Chemin copié'), findsOneWidget);
+
+    // 2. Photos tab: dimensions, folder, path, and "Show in Files" switches to Files and highlights IMG_1.jpg.
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('media-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('IMG_1.jpg'), findsOneWidget);
+    expect(find.text('1920 × 1080'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('/storage/emulated/0/DCIM/Camera/IMG_1.jpg'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('info-show-in-files')));
+    await tester.pumpAndSettle();
+    expect(state.explorer.dir, '/storage/emulated/0/DCIM/Camera');
+    expect(find.byKey(const ValueKey('file-highlighted-IMG_1.jpg')), findsOneWidget);
+
+    // 3. Videos tab: duration and dimensions.
+    await tester.ensureVisible(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vidéos'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('media-101')));
+    await tester.pumpAndSettle();
+    expect(find.text('film-1.mp4'), findsOneWidget);
+    expect(find.text('1:00'), findsWidgets);
+    expect(find.text('1920 × 1080'), findsOneWidget);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    // 4. Music tab: folder + album + duration.
+    await tester.ensureVisible(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Musique'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('music-9')));
+    await tester.pumpAndSettle();
+    final sheet = find.byKey(const Key('item-info-sheet'));
+    expect(find.descendant(of: sheet, matching: find.text('chanson.mp3')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Music')), findsOneWidget);
+    expect(find.descendant(of: sheet, matching: find.text('Album')), findsNWidgets(2)); // label + album value
+    expect(find.descendant(of: sheet, matching: find.text('3:20')), findsOneWidget);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    // 5. Files tab: folder info measures dirSize, and category item can jump to its folder.
+    await tester.ensureVisible(find.text('Fichiers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fichiers'));
+    await tester.pumpAndSettle();
+    await state.explorer.open(library.storageRoot);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('file-DCIM')));
+    await tester.pumpAndSettle();
+    expect(find.text('Infos sur le dossier'), findsOneWidget);
+    expect(find.text('7 Mo'), findsOneWidget);
+    expect(find.byKey(const Key('info-show-in-files')), findsNothing);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('cat-documents')));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byKey(const ValueKey('file-rapport.pdf')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('info-show-in-files')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('info-show-in-files')));
+    await tester.pumpAndSettle();
+    expect(state.explorer.category, isNull);
+    expect(state.explorer.dir, '/storage/emulated/0/Documents');
+    expect(find.byKey(const ValueKey('file-highlighted-rapport.pdf')), findsOneWidget);
+  });
+
+  testWidgets('#460: tapping a received History entry opens Files tab inside medXfer, scrolls, and highlights item', (tester) async {
+    const dir = '/storage/emulated/0/medXfer/Documents';
+    final files = [
+      for (var i = 1; i <= 50; i++)
+        FileEntry(name: 'item-${i.toString().padLeft(2, '0')}.pdf', path: '$dir/item-${i.toString().padLeft(2, '0')}.pdf', dir: false, size: 1 << 20),
+    ];
+    final history = MemoryHistoryStore()
+      ..entries = [
+        HistoryEntry(
+          at: DateTime(2026, 12, 27, 14, 0),
+          direction: Direction.received,
+          device: 'PC',
+          files: 1,
+          bytes: 1 << 20,
+          outcome: Outcome.completed,
+          folder: dir,
+          name: 'item-42.pdf',
+        ),
+      ];
+    final opener = _SpyFolderOpener();
+    final (_, state) = await _app(
+      tester,
+      _Library(extraDirs: {dir: files}),
+      history: history,
+      folderOpener: opener,
+    );
+
+    await tester.tap(find.text('Historique'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('medXfer › Documents'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('history-0')));
+    await tester.pumpAndSettle();
+
+    expect(opener.opened, isEmpty, reason: 'must stay inside medXfer instead of calling external folderOpener');
+    expect(state.explorer.dir, dir);
+    final highlighted = find.byKey(const ValueKey('file-highlighted-item-42.pdf'));
+    expect(highlighted, findsOneWidget, reason: 'list scrolled deep to item-42.pdf and highlighted it');
+    final rect = tester.getRect(highlighted);
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.bottom, lessThanOrEqualTo(tester.view.physicalSize.height / tester.view.devicePixelRatio));
+
+    // Highlight clears automatically after its dwell duration.
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('file-highlighted-item-42.pdf')), findsNothing);
+  });
+
+  testWidgets('#460: History falls back to external folderOpener without all-files access, and revealInFiles walks up missing dirs', (tester) async {
+    const dir = '/storage/emulated/0/Download/medXfer';
+    final history = MemoryHistoryStore()
+      ..entries = [
+        HistoryEntry(
+          at: DateTime(2026, 12, 27, 14, 5),
+          direction: Direction.received,
+          device: 'PC',
+          files: 1,
+          bytes: 2048,
+          outcome: Outcome.completed,
+          folder: dir,
+          name: 'notes.txt',
+        ),
+      ];
+    final opener = _SpyFolderOpener();
+    final (_, state) = await _app(
+      tester,
+      _Library(missingDirs: const {'/storage/emulated/0/DCIM/Gone'}),
+      storage: const _Storage(granted: false),
+      history: history,
+      folderOpener: opener,
+    );
+
+    await tester.tap(find.text('Historique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('history-open-0')));
+    await tester.pumpAndSettle();
+    expect(opener.opened, [dir]);
+
+    await state.explorer.revealInFiles('/storage/emulated/0/DCIM/Gone', highlightPath: '/storage/emulated/0/DCIM/Gone/a.jpg');
+    expect(state.explorer.dir, '/storage/emulated/0/DCIM');
+    expect(state.explorer.highlightedPath, isNull);
+    expect(state.explorer.entries?.map((e) => e.name), contains('known.jpg'));
   });
 
   test('the plan: descriptors without folders, paths with them, never apps with folders', () {
