@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private val hotspotLazy = lazy { LocalHotspot(this) }
     private val hotspot by hotspotLazy
     private var channel: MethodChannel? = null
+    private var audioChannel: MethodChannel? = null
     // The joined network lost, then joined again: the core gets the new one (DISC-10, J6c).
     private val joinLazy = lazy { WifiJoin(this) { runOnUiThread { channel?.invokeMethod("networkChanged", null) } } }
     private val join by joinLazy
@@ -57,6 +58,39 @@ class MainActivity : FlutterActivity() {
         // The device's content changed: the explorer reads its lists again (22 November 2026).
         val libraryChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.medxfer.app/library")
         library.watch { libraryChannel.invokeMethod("changed", null) }
+        // Background audio playback service (#461): media notification, focus, headset unplug.
+        val audioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.medxfer.app/audio")
+        this.audioChannel = audioChannel
+        AudioService.setCommandListener { action, pos ->
+            runOnUiThread {
+                val args = if (pos != null) mapOf("action" to action, "positionMs" to pos) else mapOf("action" to action)
+                this.audioChannel?.invokeMethod("command", args)
+            }
+        }
+        audioChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    val snap = AudioService.Snapshot(
+                        title = call.argument<String>("title") ?: "medXfer",
+                        artist = call.argument<String>("artist") ?: "",
+                        playing = call.argument<Boolean>("playing") == true,
+                        positionMs = (call.argument<Number>("positionMs") ?: 0).toLong(),
+                        durationMs = (call.argument<Number>("durationMs") ?: 0).toLong(),
+                        hasPrevious = call.argument<Boolean>("hasPrevious") == true,
+                        hasNext = call.argument<Boolean>("hasNext") == true,
+                    )
+                    AudioService.update(
+                        this,
+                        snap,
+                        artworkChanged = call.argument<Boolean>("artworkChanged") == true,
+                        artwork = call.argument<ByteArray>("artwork"),
+                    )
+                    result.success(null)
+                }
+                "stop" -> { AudioService.stop(this); result.success(null) }
+                else -> result.notImplemented()
+            }
+        }
         // The path by BLE (bible §6.6, WP-D.3): the radio here, the messages in the core.
         val bleChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.medxfer.app/ble")
         this.bleChannel = bleChannel
@@ -144,6 +178,7 @@ class MainActivity : FlutterActivity() {
                     "quit" -> {
                         result.success(null)
                         MedxferService.release(this)
+                        AudioService.stop(this)
                         finishAndRemoveTask()
                         Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 400)
                     }
@@ -482,6 +517,9 @@ class MainActivity : FlutterActivity() {
         scanSlot.cancel()
         channel?.setMethodCallHandler(null)
         channel = null
+        AudioService.setCommandListener(null)
+        audioChannel?.setMethodCallHandler(null)
+        audioChannel = null
         bleChannel?.setMethodCallHandler(null)
         bleChannel = null
         if (bleLazy.isInitialized()) runCatching { ble.close() }

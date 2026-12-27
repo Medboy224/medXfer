@@ -83,7 +83,8 @@ Demandés le 17 novembre : vérifier ce qu'on envoie, et ouvrir ce qu'on reçoit
 - **Vidéos et musique** : lecture, pause, position, volume ; passage au morceau ou à la vidéo voisin ; plein écran pour la vidéo. Une interface `MediaPlayer` dans l'application, et un adaptateur par système (D8) ; un autre pourra le remplacer sans toucher aux écrans. Un format que le système ne lit pas le dit, et propose « Ouvrir avec une autre application ».
 - **Linux** : le paquet `.deb` dépend de la libmpv de la distribution ; sans elle (le `tar.gz`), les images s'ouvrent, et la vidéo et la musique disent quel paquet installer.
 - **Lus là où ils sont** (`STO-16`) : aucun fichier copié pour être lu ; sous Android, l'URI `content://` directement.
-- Hors de ce lot : la lecture en arrière-plan, écran éteint, et les sous-titres. À rouvrir après la bêta si les testeurs les demandent.
+- **Lecture audio en arrière-plan (#461, livrée en amont de la bêta)** : `AudioController` persistant dans `AppState`, `MusicScreen` refondu, `MiniAudioPlayer` mobile/bureau, service Android dédié `AudioService` (`mediaPlayback`, distinct de `MedxferService`), notification média (`MediaSession`), focus audio et pause automatique au débranchement du casque.
+- Hors de ce lot : les sous-titres externes avancés (à rouvrir après la bêta si les testeurs les demandent).
 - Accessibilité : chaque commande nommée pour le lecteur d'écran, 44 px au moins, le clavier sur le bureau (espace, flèches, Échap).
 - Tests de widgets avec un `MediaPlayer` factice ; essais réels : une photo, une vidéo de 1 Go et un morceau, sur le téléphone et sur le PC.
 
@@ -188,7 +189,7 @@ Réserves 2 à 10 du rapport J7 :
 - macOS et iOS : J9, après la gate G8.
 - La gate G5 et la décision D3 de J7 (mode HTTP du Web Share) : pendant la bêta, avec ses testeurs.
 - La version 1.0.0 : après les retours de la bêta, G5 et la revue G4 (D7).
-- La lecture en arrière-plan et les sous-titres (WP-8.2).
+- Les sous-titres avancés (WP-8.2 ; la lecture audio en arrière-plan a été livrée par #461 avant la bêta).
 - BLE sous Linux : sur le second PC, quand Zorin y sera installé.
 - Un second téléphone dans le groupe à 5 GHz (réserve 1 de J6d) : dès qu'un téléphone qui capte le 5 GHz est disponible ; la matrice s'en passe.
 - QUIC : seulement si G3 échoue après WP-8.5 (décision de la bible).

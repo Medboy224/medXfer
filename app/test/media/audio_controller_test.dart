@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/media/audio_controller.dart';
 import 'package:medxfer/media/media_player.dart';
+import 'package:medxfer/platform/audio_background.dart';
 import 'package:medxfer/platform/library.dart';
 
 class _FakePlayer extends MediaPlayer {
@@ -69,6 +71,11 @@ class _FakePlayer extends MediaPlayer {
     notifyListeners();
   }
 
+  void tick(Duration at) {
+    _position = at;
+    notifyListeners();
+  }
+
   void finish() {
     _playing = false;
     _finished = true;
@@ -112,6 +119,36 @@ class _ArtLibrary extends NoLibrary {
     thumbCalls++;
     return kind == MediaKind.audio ? art[id] : null;
   }
+}
+
+class _FakeAudioBackground implements AudioBackground {
+  final notices = <AudioNotice>[];
+  int stops = 0;
+  int notifAsks = 0;
+  final _cmds = StreamController<AudioCommand>.broadcast();
+
+  void emit(AudioCommand cmd) => _cmds.add(cmd);
+
+  @override
+  bool get supported => true;
+
+  @override
+  Stream<AudioCommand> get commands => _cmds.stream;
+
+  @override
+  Future<void> update(AudioNotice notice) async => notices.add(notice);
+
+  @override
+  Future<void> stop() async => stops++;
+
+  @override
+  Future<bool> askNotifications() async {
+    notifAsks++;
+    return true;
+  }
+
+  @override
+  void dispose() => unawaited(_cmds.close());
 }
 
 const _tracks = [
@@ -193,5 +230,70 @@ void main() {
     expect(audio.position, Duration.zero);
     await audio.seekBy(const Duration(minutes: 10));
     expect(audio.position, audio.duration);
+  });
+
+  test('#461 (Lot 8): AudioController syncs Android AudioBackground without tick spam and obeys remote commands', () async {
+    final players = _FakePlayers();
+    final art1 = Uint8List.fromList([1, 2, 3]);
+    final lib = _ArtLibrary({1: art1});
+    final bg = _FakeAudioBackground();
+    final audio = AudioController(players: players, library: lib, background: bg);
+    addTearDown(() {
+      audio.dispose();
+      bg.dispose();
+    });
+
+    await audio.openQueue(_tracks, 0);
+    await Future<void>.delayed(Duration.zero);
+    final p = players.made.single;
+    expect(bg.notifAsks, 1, reason: 'notification permission requested once on first active playback');
+    expect(bg.notices.last.title, 'one.mp3');
+    expect(bg.notices.last.artist, 'Artist A · Album 1');
+    expect((bg.notices.last.playing, bg.notices.last.hasPrevious, bg.notices.last.hasNext), (true, false, true));
+    expect(bg.notices.any((n) => n.artworkChanged && n.artwork == art1), isTrue);
+
+    // Routine playback position ticks must not spam platform channel / notification updates.
+    final countAfterOpen = bg.notices.length;
+    p.tick(const Duration(seconds: 5));
+    p.tick(const Duration(seconds: 6));
+    expect(bg.notices.length, countAfterOpen);
+
+    // Explicit seek forces a fresh MediaSession position sync without resending artwork bytes.
+    await audio.seek(const Duration(seconds: 30));
+    expect(bg.notices.length, countAfterOpen + 1);
+    expect((bg.notices.last.positionMs, bg.notices.last.artworkChanged), (30000, false));
+
+    // Remote commands: duck/unduck, pause, play, seek, next, previous, stop.
+    bg.emit(const AudioCommand(AudioAction.duck));
+    await Future<void>.delayed(Duration.zero);
+    expect(audio.volume, closeTo(0.25, 0.001));
+    bg.emit(const AudioCommand(AudioAction.unduck));
+    await Future<void>.delayed(Duration.zero);
+    expect(audio.volume, closeTo(1.0, 0.001));
+
+    bg.emit(const AudioCommand(AudioAction.pause));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.playing, bg.notices.last.playing), (false, false));
+
+    bg.emit(const AudioCommand(AudioAction.play));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.playing, bg.notices.last.playing), (true, true));
+
+    bg.emit(const AudioCommand(AudioAction.seek, position: Duration(seconds: 45)));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.position, bg.notices.last.positionMs), (const Duration(seconds: 45), 45000));
+
+    bg.emit(const AudioCommand(AudioAction.next));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.current?.id, bg.notices.last.title, bg.notices.last.hasPrevious), (2, 'two.mp3', true));
+
+    bg.emit(const AudioCommand(AudioAction.previous));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.current?.id, bg.notices.last.title), (1, 'one.mp3'));
+
+    bg.emit(const AudioCommand(AudioAction.stop));
+    await Future<void>.delayed(Duration.zero);
+    expect((audio.active, p.disposed, bg.stops), (false, true, 1));
+    expect(bg.notifAsks, 1);
   });
 }
