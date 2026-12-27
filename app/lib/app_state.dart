@@ -21,6 +21,7 @@ import 'background_keeper.dart';
 import 'dev/dev_tools.dart';
 import 'library/explorer.dart';
 import 'library/selection.dart';
+import 'platform/audio_background.dart';
 import 'platform/awake.dart';
 import 'platform/background.dart';
 import 'platform/ble.dart';
@@ -58,6 +59,7 @@ class AppState extends ChangeNotifier {
     this.folderOpener = const NoFolderOpener(),
     this.storage = const NoReceiveStorage(),
     Background background = const NoBackground(),
+    this.audioBackground = const NoAudioBackground(),
     this.library = const NoLibrary(),
     this.players = const NoMediaPlayers(),
     this.openWith = const NoOpenWith(),
@@ -213,7 +215,8 @@ class AppState extends ChangeNotifier {
   final OpenWith openWith;
 
   /// Persistent background audio playback shared between MusicScreen and the mini-player (#461).
-  late final AudioController audio = AudioController(players: players, library: library);
+  final AudioBackground audioBackground;
+  late final AudioController audio = AudioController(players: players, library: library, background: audioBackground);
 
   /// The brightness and the media volume the video player's gestures change.
   final ScreenControls screen;
@@ -331,6 +334,7 @@ class AppState extends ChangeNotifier {
     keeper.dispose();
     explorer.dispose();
     audio.dispose();
+    audioBackground.dispose();
     selection.dispose();
     transfers.dispose();
     dev.dispose();

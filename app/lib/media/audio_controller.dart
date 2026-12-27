@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../platform/audio_background.dart';
 import '../platform/library.dart';
 import 'media_player.dart';
 
@@ -54,10 +55,19 @@ Future<Color?> _extractAmbiance(Uint8List bytes) async {
 }
 
 class AudioController extends ChangeNotifier {
-  AudioController({required this.players, required this.library});
+  AudioController({
+    required this.players,
+    required this.library,
+    this.background = const NoAudioBackground(),
+  }) {
+    if (background.supported) {
+      _cmdSub = background.commands.listen(_onCommand);
+    }
+  }
 
   final MediaPlayers players;
   final Library library;
+  final AudioBackground background;
 
   MediaPlayer? _player;
   List<MediaEntry> _queue = const [];
@@ -69,6 +79,16 @@ class AudioController extends ChangeNotifier {
   int _openSeq = 0;
   bool _advancing = false;
   bool _disposed = false;
+  StreamSubscription<AudioCommand>? _cmdSub;
+  bool _askedNotifications = false;
+  bool _serviceActive = false;
+  double? _beforeDuck;
+  String? _lastBgPath;
+  bool? _lastBgPlaying;
+  bool? _lastBgPrev;
+  bool? _lastBgNext;
+  int? _lastBgDurationMs;
+  Uint8List? _lastBgArt;
 
   bool get supported => players.supported;
   bool get active => _player != null && _index >= 0 && _index < _queue.length;
@@ -97,6 +117,7 @@ class AudioController extends ChangeNotifier {
     if (active && current!.path == target.path && error == null) {
       _queue = List.of(items);
       _index = index;
+      _syncBackground();
       notifyListeners();
       return;
     }
@@ -115,12 +136,16 @@ class AudioController extends ChangeNotifier {
     _artwork = cached?.$1;
     _ambiance = cached?.$2;
     final p = _player ??= players.create()..addListener(_onPlayer);
+    _syncBackground(force: true);
     notifyListeners();
     unawaited(_loadArtwork(entry, seq));
     await p.open(entry);
     if (_disposed || seq != _openSeq) return;
     if (p.error == null) await p.play();
-    if (!_disposed && seq == _openSeq) notifyListeners();
+    if (!_disposed && seq == _openSeq) {
+      _syncBackground();
+      notifyListeners();
+    }
   }
 
   Future<void> _loadArtwork(MediaEntry entry, int seq) async {
@@ -139,6 +164,7 @@ class AudioController extends ChangeNotifier {
     if (_disposed || seq != _openSeq) return;
     _artwork = bytes;
     _ambiance = tint;
+    _syncBackground();
     notifyListeners();
   }
 
@@ -157,7 +183,92 @@ class AudioController extends ChangeNotifier {
         unawaited(playAt(0));
       }
     }
+    _syncBackground();
     notifyListeners();
+  }
+
+  void _onCommand(AudioCommand cmd) {
+    if (_disposed) return;
+    switch (cmd.action) {
+      case AudioAction.play:
+        unawaited(play());
+      case AudioAction.pause:
+        unawaited(pause());
+      case AudioAction.next:
+        unawaited(next());
+      case AudioAction.previous:
+        unawaited(previous());
+      case AudioAction.stop:
+        unawaited(stop());
+      case AudioAction.seek:
+        if (cmd.position != null) unawaited(seek(cmd.position!));
+      case AudioAction.duck:
+        if (_beforeDuck == null && _player != null) {
+          _beforeDuck = _player!.volume;
+          unawaited(_player!.setVolume((_beforeDuck! * 0.25).clamp(0.0, 1.0)));
+        }
+      case AudioAction.unduck:
+        final prev = _beforeDuck;
+        _beforeDuck = null;
+        if (prev != null && _player != null) unawaited(_player!.setVolume(prev));
+    }
+  }
+
+  /// Syncs playback state to Android's foreground media service only when metadata, transport,
+  /// artwork, or an explicit seek changes — never on routine playback position ticks.
+  void _syncBackground({bool force = false}) {
+    if (!background.supported || _disposed) return;
+    final m = current;
+    if (m == null) {
+      if (_serviceActive) _clearBackground();
+      return;
+    }
+    final durMs = duration.inMilliseconds > 0 ? duration.inMilliseconds : m.durationMs;
+    final artChanged = !_serviceActive || !identical(_artwork, _lastBgArt);
+    final changed = force ||
+        !_serviceActive ||
+        m.path != _lastBgPath ||
+        playing != _lastBgPlaying ||
+        hasPrevious != _lastBgPrev ||
+        hasNext != _lastBgNext ||
+        durMs != _lastBgDurationMs ||
+        artChanged;
+    if (!changed) return;
+    if (!_serviceActive && !_askedNotifications) {
+      _askedNotifications = true;
+      unawaited(background.askNotifications());
+    }
+    _serviceActive = true;
+    _lastBgPath = m.path;
+    _lastBgPlaying = playing;
+    _lastBgPrev = hasPrevious;
+    _lastBgNext = hasNext;
+    _lastBgDurationMs = durMs;
+    _lastBgArt = _artwork;
+    final artist = [if (m.artist.isNotEmpty) m.artist, if (m.album.isNotEmpty) m.album].join(' · ');
+    unawaited(background.update(AudioNotice(
+      title: m.name,
+      artist: artist,
+      playing: playing,
+      positionMs: position.inMilliseconds,
+      durationMs: durMs,
+      hasPrevious: hasPrevious,
+      hasNext: hasNext,
+      artworkChanged: artChanged,
+      artwork: artChanged ? _artwork : null,
+    )));
+  }
+
+  void _clearBackground() {
+    _serviceActive = false;
+    _beforeDuck = null;
+    _lastBgPath = null;
+    _lastBgPlaying = null;
+    _lastBgPrev = null;
+    _lastBgNext = null;
+    _lastBgDurationMs = null;
+    _lastBgArt = null;
+    if (background.supported) unawaited(background.stop());
   }
 
   Future<void> _replayCurrent() async {
@@ -183,7 +294,10 @@ class AudioController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration to) async {
-    if (_player != null && _player!.ready) await _player!.seek(to);
+    if (_player != null && _player!.ready) {
+      await _player!.seek(to);
+      _syncBackground(force: true);
+    }
   }
 
   /// Seeks relative to [position], clamped to [0, duration].
@@ -192,7 +306,7 @@ class AudioController extends ChangeNotifier {
     if (p == null || !p.ready) return;
     final maxMs = p.duration.inMilliseconds;
     final nextMs = (p.position.inMilliseconds + delta.inMilliseconds).clamp(0, maxMs > 0 ? maxMs : 0);
-    await p.seek(Duration(milliseconds: nextMs));
+    await seek(Duration(milliseconds: nextMs));
   }
 
   Future<void> setVolume(double v) async {
@@ -219,6 +333,7 @@ class AudioController extends ChangeNotifier {
 
   void cycleRepeat() {
     _repeat = AudioRepeat.values[(_repeat.index + 1) % AudioRepeat.values.length];
+    _syncBackground();
     notifyListeners();
   }
 
@@ -232,6 +347,7 @@ class AudioController extends ChangeNotifier {
     _index = -1;
     _artwork = null;
     _ambiance = null;
+    _clearBackground();
     if (p != null) {
       p.removeListener(_onPlayer);
       if (p.playing) {
@@ -249,6 +365,8 @@ class AudioController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_cmdSub?.cancel());
+    _clearBackground();
     final p = _player;
     _player = null;
     p

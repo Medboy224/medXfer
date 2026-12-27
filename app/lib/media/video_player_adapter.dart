@@ -34,9 +34,14 @@ class VideoPlayerAdapter extends MediaPlayer {
     // throw « sendInitialized called with no video playing », and the app close (24 November
     // 2026). Android knows a video's size when it has a picture.
     final view = Platform.isAndroid && m.kind == MediaKind.video && m.width > 0 && m.height > 0 ? VideoViewType.platformView : VideoViewType.textureView;
+    // Audio keeps playing in the background and leaves Android audio focus to AudioService (#461).
+    final options = VideoPlayerOptions(
+      mixWithOthers: Platform.isAndroid && m.kind == MediaKind.audio,
+      allowBackgroundPlayback: m.kind == MediaKind.audio,
+    );
     final c = m.id < 0 || !Platform.isAndroid
-        ? VideoPlayerController.file(File(m.path), viewType: view)
-        : VideoPlayerController.contentUri(contentUriOf(m), viewType: view);
+        ? VideoPlayerController.file(File(m.path), viewType: view, videoPlayerOptions: options)
+        : VideoPlayerController.contentUri(contentUriOf(m), viewType: view, videoPlayerOptions: options);
     _c = c;
     c.addListener(_changed);
     try {
