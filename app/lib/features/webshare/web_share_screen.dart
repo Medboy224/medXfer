@@ -15,6 +15,7 @@ import '../../app.dart';
 import '../../connection/connection.dart';
 import '../../l10n/app_localizations.dart';
 import '../../library/selection.dart';
+import '../../platform/hotspot.dart' show HotspotInfo, WifiBand;
 import '../../platform/library.dart';
 import '../../theme.dart';
 import '../../transfer/web_share.dart';
@@ -137,7 +138,7 @@ class _WebShareScreenState extends State<WebShareScreen> {
     final hotspot = AppScope.of(context, listen: false).state.connection.myHotspot?.address;
     // The networks of now: one may have gone since the screen opened.
     if (hotspot == null) await _ws.loadNetworks();
-    await _ws.start(address: hotspot);
+    await _ws.start(address: hotspot, onHotspot: hotspot != null);
   }
 
   @override
@@ -227,31 +228,99 @@ class _WebShareScreenState extends State<WebShareScreen> {
     );
   }
 
-  Widget _stepCard(BuildContext context, {required Key key, required String step, required String title, required List<Widget> children}) {
+  Widget _wifiCard(BuildContext context, HotspotInfo hotspot, Connection connection) {
+    final l = AppLocalizations.of(context);
     final c = context.colors;
-    return Container(
-      key: key,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: c.surface, border: Border.all(color: c.border), borderRadius: BorderRadius.circular(cardRadius)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+    final ssid = hotspot.ssid ?? '';
+    final pass = hotspot.passphrase ?? '';
+    final wifiQr = ssid.isNotEmpty ? wifiQrPayload(ssid, pass) : null;
+    final band = hotspot.band;
+    final canSwitchBand = band == WifiBand.ghz5 || connection.hotspotLowBand;
+    return _stepCard(
+      context,
+      key: const Key('web-share-step-wifi'),
+      step: '1',
+      title: l.webShareStepWifi,
+      children: [
+        if (band != null) ...[
           Row(
+            key: const Key('web-share-hotspot-band'),
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Container(
-                width: 26,
-                height: 26,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: c.strong, shape: BoxShape.circle),
-                child: Text(step, style: TextStyle(color: c.onStrong, fontWeight: FontWeight.w800, fontSize: 13)),
+              Icon(band == WifiBand.ghz24 ? Icons.wifi_rounded : Icons.speed_rounded, size: 16, color: c.accent),
+              const SizedBox(width: 6),
+              Text(
+                l.hotspotBandLine(switch (band) { WifiBand.ghz24 => l.band24, WifiBand.ghz5 => l.band5, WifiBand.ghz6 => l.band6 }),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(width: 10),
-              Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
             ],
           ),
-          const SizedBox(height: 12),
-          ...children,
+          const SizedBox(height: 10),
         ],
+        if (wifiQr != null) ...[
+          Center(child: QrView(key: const Key('web-share-wifi-qr'), data: wifiQr, size: 210)),
+          const SizedBox(height: 10),
+        ],
+        SelectableText(
+          l.webShareNetwork(ssid, pass),
+          key: const Key('web-share-network'),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: c.muted, fontSize: 13),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          l.webShareNoInternetHint,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: c.muted, fontSize: 12, height: 1.35),
+        ),
+        if (canSwitchBand) ...[
+          const SizedBox(height: 6),
+          SwitchListTile(
+            key: const Key('web-share-five-ghz'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: !connection.hotspotLowBand,
+            onChanged: connection.hotspotBusy || _ws.starting ? null : (v) => unawaited(connection.setHotspotFiveGhz(v)),
+            title: Text(l.hotspotFiveGhz, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            subtitle: Text(l.hotspotFiveGhzHint, style: const TextStyle(fontSize: 12)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _stepCard(BuildContext context, {required Key key, required String step, required String title, required List<Widget> children}) {
+    final c = context.colors;
+    return Material(
+      key: key,
+      color: c.surface,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: c.border),
+        borderRadius: BorderRadius.circular(cardRadius),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: c.strong, shape: BoxShape.circle),
+                  child: Text(step, style: TextStyle(color: c.onStrong, fontWeight: FontWeight.w800, fontSize: 13)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15))),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...children,
+          ],
+        ),
       ),
     );
   }
@@ -311,17 +380,25 @@ class _WebShareScreenState extends State<WebShareScreen> {
       // 2026: the core served on the mobile data, or on a cable where the guest was not).
       if (hotspot == null) ..._networkChoice(context),
       // No common Wi-Fi: this device's own network, which the guest joins first (DISC-12).
-      if (hotspot != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(l.webShareNetwork(hotspot.ssid ?? '', hotspot.passphrase ?? ''), key: const Key('web-share-network')),
-        )
-      else if (connection.hotspot.supported)
+      if (hotspot != null) ...[
+        const SizedBox(height: 8),
+        _wifiCard(context, hotspot, connection),
+      ] else if (connection.hotspotBusy) ...[
+        const SizedBox(height: 12),
+        Row(
+          key: const Key('web-share-hotspot-busy'),
+          children: [
+            const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 10),
+            Expanded(child: Text(l.hotspotBusy, style: TextStyle(color: c.muted))),
+          ],
+        ),
+      ] else if (connection.hotspot.supported)
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
             key: const Key('web-share-make-network'),
-            onPressed: connection.hotspotBusy ? null : () => unawaited(connection.startHotspot()),
+            onPressed: () => unawaited(connection.startHotspot()),
             icon: const Icon(Icons.wifi_tethering_rounded),
             label: Text(l.webShareMakeNetwork),
           ),
@@ -416,10 +493,12 @@ class _WebShareScreenState extends State<WebShareScreen> {
   List<Widget> _running(BuildContext context, WebShareSession s) {
     final l = AppLocalizations.of(context);
     final c = context.colors;
-    final hotspot = AppScope.of(context).state.connection.myHotspot;
+    final connection = AppScope.of(context).state.connection;
+    final hotspot = connection.myHotspot;
     final up = _ws.upload;
     final time = s.expires == null ? null : TimeOfDay.fromDateTime(s.expires!).format(context);
-    final wifiQr = hotspot != null && (hotspot.ssid?.isNotEmpty ?? false) ? wifiQrPayload(hotspot.ssid!, hotspot.passphrase ?? '') : null;
+    final switchingHotspot = hotspot == null && connection.hotspotBusy && _ws.onHotspot;
+    final showTwoSteps = (hotspot != null && (hotspot.ssid?.isNotEmpty ?? false)) || switchingHotspot;
     final pinWidget = SelectableText(
       s.pinShown,
       key: const Key('web-share-pin'),
@@ -427,23 +506,26 @@ class _WebShareScreenState extends State<WebShareScreen> {
       style: titleStyle(40, weight: FontWeight.w900, color: c.accent).copyWith(letterSpacing: 2, fontFeatures: tabular),
     );
     return [
-      if (wifiQr != null) ...[
-        _stepCard(
-          context,
-          key: const Key('web-share-step-wifi'),
-          step: '1',
-          title: l.webShareStepWifi,
-          children: [
-            Center(child: QrView(key: const Key('web-share-wifi-qr'), data: wifiQr, size: 210)),
-            const SizedBox(height: 10),
-            SelectableText(
-              l.webShareNetwork(hotspot!.ssid!, hotspot.passphrase ?? ''),
-              key: const Key('web-share-network'),
-              textAlign: TextAlign.center,
-              style: TextStyle(color: c.muted, fontSize: 13),
-            ),
-          ],
-        ),
+      if (showTwoSteps) ...[
+        if (hotspot != null)
+          _wifiCard(context, hotspot, connection)
+        else
+          _stepCard(
+            context,
+            key: const Key('web-share-step-wifi'),
+            step: '1',
+            title: l.webShareStepWifi,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 10),
+                  Text(l.hotspotBusy, style: TextStyle(color: c.muted)),
+                ],
+              ),
+            ],
+          ),
         const SizedBox(height: 12),
         _stepCard(
           context,
