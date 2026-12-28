@@ -35,7 +35,7 @@ String bleDetail(AppLocalizations l, BleLink link, BleDevice d, {bool withPath =
       BleStage.networking => l.bleStageNetworking,
       BleStage.connecting => l.bleStageConnecting,
       BleStage.waiting => l.bleStageWaiting(d.name),
-      BleStage.idle || BleStage.failed => null,
+      BleStage.idle || BleStage.wifiOff || BleStage.failed => null,
     };
     if (stage != null) return stage;
   }
@@ -46,11 +46,11 @@ String bleDetail(AppLocalizations l, BleLink link, BleDevice d, {bool withPath =
 bool bleBusy(BleLink link) => link.stage != BleStage.idle && link.stage != BleStage.failed;
 
 /// [d] is the device being touched: its row shows it works.
-bool bleTouching(BleLink link, BleDevice d) => link.target == d && bleBusy(link) && link.stage != BleStage.pinNeeded;
+bool bleTouching(BleLink link, BleDevice d) => link.target == d && bleBusy(link) && link.stage != BleStage.pinNeeded && link.stage != BleStage.wifiOff;
 
 /// Why BLE does not run, with what to do: the permission, with its reason first (BLE-12), or
 /// Bluetooth to turn on; or that it runs one way only, this device not seen by the others.
-/// Nothing when it runs fully, or where there is no BLE (D4).
+/// Also invites the user to turn Wi-Fi on when BLE is running with Wi-Fi off (#366).
 class BleStatus extends StatelessWidget {
   const BleStatus({super.key, required this.link});
 
@@ -61,35 +61,70 @@ class BleStatus extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final c = context.colors;
     final problem = link.running && link.scanOnly ? 'scan_only' : link.problem;
-    if ((link.running && !link.scanOnly) || !link.supported || problem == null || problem == 'unsupported') return const SizedBox.shrink();
-    final (text, action, onAction) = switch (problem) {
-      'scan_only' => (l.bleScanOnly, null, null),
-      'permission' => (l.bleWhy, l.bleAllow, link.start),
-      'bluetooth_off' => (l.bleOff, l.bleTurnOn, link.turnOn),
-      _ => (l.bleUnavailable(problem), null, null),
-    };
-    return Padding(
+    final showBle = link.supported && problem != null && problem != 'unsupported' && (!link.running || link.scanOnly);
+    final showWifi = link.supported && link.running && link.wifiOff;
+    if (!showBle && !showWifi) return const SizedBox.shrink();
+    Widget row({
+      required IconData icon,
+      required Key textKey,
+      required String text,
+      Key? actionKey,
+      String? action,
+      Future<void> Function()? onAction,
+    }) => Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
       child: Row(
         children: [
-          Icon(problem == 'scan_only' ? Icons.bluetooth_searching_rounded : Icons.bluetooth_disabled_rounded, color: c.muted, size: 20),
+          Icon(icon, color: c.muted, size: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               text,
-              key: const Key('ble-status'),
+              key: textKey,
               style: TextStyle(color: c.muted, fontSize: 13, height: 1.35),
             ),
           ),
-          if (action != null && onAction != null) TextButton(key: const Key('ble-action'), onPressed: () => unawaited(onAction()), child: Text(action)),
+          if (action != null && onAction != null) TextButton(key: actionKey, onPressed: () => unawaited(onAction()), child: Text(action)),
         ],
       ),
+    );
+    Widget? bleRow;
+    if (showBle) {
+      final (text, action, onAction) = switch (problem) {
+        'scan_only' => (l.bleScanOnly, null, null),
+        'permission' => (l.bleWhy, l.bleAllow, link.start),
+        'bluetooth_off' => (l.bleOff, l.bleTurnOn, link.turnOn),
+        _ => (l.bleUnavailable(problem), null, null),
+      };
+      bleRow = row(
+        icon: problem == 'scan_only' ? Icons.bluetooth_searching_rounded : Icons.bluetooth_disabled_rounded,
+        textKey: const Key('ble-status'),
+        text: text,
+        actionKey: const Key('ble-action'),
+        action: action,
+        onAction: onAction,
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ?bleRow,
+        if (showWifi)
+          row(
+            icon: Icons.wifi_off_rounded,
+            textKey: const Key('ble-wifi-status'),
+            text: l.bleWifiOffHint,
+            actionKey: const Key('ble-wifi-action'),
+            action: l.wifiTurnOn,
+            onAction: link.turnWifiOn,
+          ),
+      ],
     );
   }
 }
 
-/// Follows the exchange this device started: asks for the PIN the other shows, and says why it
-/// failed. Around the screen that lists the devices.
+/// Follows the exchange this device started: asks to turn Wi-Fi on if off (#366), asks for the
+/// PIN the other shows, and says why it failed. Around the screen that lists the devices.
 class BleFlow extends StatefulWidget {
   const BleFlow({super.key, required this.link, required this.child});
 
@@ -100,19 +135,29 @@ class BleFlow extends StatefulWidget {
   State<BleFlow> createState() => _BleFlowState();
 }
 
-class _BleFlowState extends State<BleFlow> {
+class _BleFlowState extends State<BleFlow> with WidgetsBindingObserver {
   bool _asking = false;
+  bool _askingWifi = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.link.addListener(_changed);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.link.removeListener(_changed);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && widget.link.running && widget.link.wifiOff) {
+      unawaited(widget.link.refreshWifi());
+    }
   }
 
   void _changed() {
@@ -120,6 +165,7 @@ class _BleFlowState extends State<BleFlow> {
     final link = widget.link;
     final d = link.target;
     if (d == null) return;
+    if (link.stage == BleStage.wifiOff && !_askingWifi) unawaited(_askWifiOn(d));
     if (link.stage == BleStage.pinNeeded && !_asking) unawaited(_askPin(d));
     if (link.stage == BleStage.failed) {
       final l = AppLocalizations.of(context);
@@ -137,6 +183,33 @@ class _BleFlowState extends State<BleFlow> {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(SnackBar(content: Text(why)));
+    }
+  }
+
+  Future<void> _askWifiOn(BleDevice d) async {
+    _askingWifi = true;
+    try {
+      final l = AppLocalizations.of(context);
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          key: const Key('ble-wifi-off'),
+          icon: const Icon(Icons.wifi_off_rounded, size: 40),
+          title: Text(l.wifiOffTitle),
+          content: Text(l.bleWifiOffBody(d.name)),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l.cancel)),
+            FilledButton(key: const Key('ble-wifi-turn-on'), onPressed: () => Navigator.of(context).pop(true), child: Text(l.wifiTurnOn)),
+          ],
+        ),
+      );
+      if (go != true) {
+        if (widget.link.stage == BleStage.wifiOff) widget.link.reset();
+        return;
+      }
+      await widget.link.connectWithWifiOn(d);
+    } finally {
+      _askingWifi = false;
     }
   }
 
