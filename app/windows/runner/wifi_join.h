@@ -34,6 +34,10 @@ struct WifiBandMask {
 };
 WifiBandMask OwnWifiBands();
 
+// Removes stale per-user "medXfer " Wi-Fi profiles left by earlier terminated runs (#426).
+// Never touches all-users profiles, group-policy profiles, or an active connection.
+int CleanupStaleWifiProfiles();
+
 class WifiJoin {
  public:
   ~WifiJoin();

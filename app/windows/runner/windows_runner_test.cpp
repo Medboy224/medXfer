@@ -252,6 +252,47 @@ void TestRejoinMoves() {
         "leaving must not cut a connection under way");
 }
 
+void TestStaleWifiProfileCleanupWired() {
+  // #426: startup cleans leftover per-user "medXfer " profiles without touching user profiles.
+  Check(ShouldDeleteStaleProfile(L"medXfer DIRECT-CY-medXfer", true, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "per-user medXfer profile when disconnected must be removed");
+  Check(ShouldDeleteStaleProfile(L"medXfer AndroidShare_6677", true, false, CardNow::kConnected, L"Home"),
+        "TestStaleProfilePolicy", "per-user medXfer profile when connected elsewhere must be removed");
+  Check(!ShouldDeleteStaleProfile(L"medXfer DIRECT-CY-medXfer", true, false, CardNow::kConnected,
+                                  L"medXfer DIRECT-CY-medXfer"),
+        "TestStaleProfilePolicy", "currently connected medXfer profile must not be deleted");
+  Check(!ShouldDeleteStaleProfile(L"medXfer DIRECT-CY-medXfer", true, false, CardNow::kConnecting, L""),
+        "TestStaleProfilePolicy", "must not delete profiles while card is connecting");
+  Check(!ShouldDeleteStaleProfile(L"medXfer DIRECT-CY-medXfer", false, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "all-users profile must never be deleted");
+  Check(!ShouldDeleteStaleProfile(L"medXfer DIRECT-CY-medXfer", true, true, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "group-policy profile must never be deleted");
+  Check(!ShouldDeleteStaleProfile(L"DIRECT-AR-medXfer", true, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "profile without exact medXfer prefix must never be deleted");
+  Check(!ShouldDeleteStaleProfile(L"medXfer ", true, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "empty SSID suffix after prefix must not match");
+  Check(!ShouldDeleteStaleProfile(L"medXfer", true, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "bare name without trailing space must not match");
+  Check(!ShouldDeleteStaleProfile(L"medxfer DIRECT-CY-medXfer", true, false, CardNow::kDisconnected, L""),
+        "TestStaleProfilePolicy", "prefix comparison must stay case-sensitive");
+
+  auto read_all = [](const char* file) {
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / file);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::string win_cpp = read_all("flutter_window.cpp");
+  const std::string join_cpp = read_all("wifi_join.cpp");
+  Check(win_cpp.find("CleanupStaleWifiProfiles()") != std::string::npos, "TestStaleProfileStartup",
+        "FlutterWindow::OnCreate must clean leftover per-user medXfer Wi-Fi profiles");
+  Check(win_cpp.find("WM_ENDSESSION") != std::string::npos, "TestStaleProfileEndSession",
+        "FlutterWindow::MessageHandler must leave joined Wi-Fi on WM_ENDSESSION");
+  Check(join_cpp.find("WlanGetProfileList(") != std::string::npos &&
+            join_cpp.find("ShouldDeleteStaleProfile(") != std::string::npos &&
+            join_cpp.find("WLAN_PROFILE_USER") != std::string::npos &&
+            join_cpp.find("WLAN_PROFILE_GROUP_POLICY") != std::string::npos,
+        "TestStaleProfileImpl", "wifi_join.cpp must enumerate profiles and guard deletion with ShouldDeleteStaleProfile");
+}
+
 }  // namespace
 
 int main() {
@@ -261,6 +302,7 @@ int main() {
   TestBleAsyncResetAndBounds();
   TestBleFireAndForgetSafety();
   TestRejoinMoves();
+  TestStaleWifiProfileCleanupWired();
   if (failures == 0) {
     std::printf("ALL PASSED (windows_runner_test)\n");
     return 0;

@@ -302,6 +302,38 @@ WifiBandMask OwnWifiBands() {
   return m;
 }
 
+int CleanupStaleWifiProfiles() {
+  Wlan wlan;
+  if (!wlan.get()) return 0;
+  WLAN_INTERFACE_INFO_LIST* ifaces = nullptr;
+  if (WlanEnumInterfaces(wlan.get(), nullptr, &ifaces) != ERROR_SUCCESS || !ifaces) return 0;
+  int removed = 0;
+  for (DWORD i = 0; i < ifaces->dwNumberOfItems; ++i) {
+    const GUID& card = ifaces->InterfaceInfo[i].InterfaceGuid;
+    std::wstring connected;
+    bool by_user = false;
+    const CardNow now = wlan.Now(card, connected, by_user);
+    WLAN_PROFILE_INFO_LIST* profiles = nullptr;
+    if (WlanGetProfileList(wlan.get(), &card, nullptr, &profiles) != ERROR_SUCCESS || !profiles) continue;
+    for (DWORD j = 0; j < profiles->dwNumberOfItems; ++j) {
+      const WLAN_PROFILE_INFO& info = profiles->ProfileInfo[j];
+      const std::wstring name(info.strProfileName);
+      const bool is_per_user = (info.dwFlags & WLAN_PROFILE_USER) != 0;
+      const bool is_group_policy = (info.dwFlags & WLAN_PROFILE_GROUP_POLICY) != 0;
+      if (!ShouldDeleteStaleProfile(name, is_per_user, is_group_policy, now, connected)) continue;
+      if (WlanDeleteProfile(wlan.get(), &card, name.c_str(), nullptr) == ERROR_SUCCESS) {
+        ++removed;
+      }
+    }
+    WlanFreeMemory(profiles);
+  }
+  WlanFreeMemory(ifaces);
+  if (removed > 0) {
+    std::fprintf(stderr, "wifi: cleaned %d stale profile(s)\n", removed);
+  }
+  return removed;
+}
+
 WifiJoin::~WifiJoin() {
   life_->alive.store(false);
   Leave();
@@ -322,7 +354,7 @@ winrt::Windows::Foundation::IAsyncAction WifiJoin::JoinAsync(std::string ssid, s
   life->joining.store(true);
   LeaveCurrent(false);
   const uint64_t my_gen = ++life->gen;
-  std::wstring profile = Wide("medXfer " + ssid);
+  std::wstring profile = std::wstring(kMedxferProfilePrefix) + Wide(ssid);
   std::wstring previous;
   GUID card{};
   std::optional<std::string> error;

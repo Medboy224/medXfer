@@ -72,4 +72,22 @@ inline bool LeaveTakesCard(CardNow now, const std::wstring& connected, const std
   return now != CardNow::kConnecting && (connected.empty() || connected == ours);
 }
 
+// Prefix of every per-user Wi-Fi profile created by medXfer (#426).
+inline constexpr wchar_t kMedxferProfilePrefix[] = L"medXfer ";
+
+// Whether a stored Windows Wi-Fi profile is a stale medXfer profile safe to delete at startup
+// (#426): strictly per-user (never all-users or group-policy), prefixed with "medXfer " followed
+// by a non-empty SSID, and never while connecting or currently connected to that profile.
+inline bool ShouldDeleteStaleProfile(const std::wstring& name, bool is_per_user, bool is_group_policy,
+                                     CardNow now, const std::wstring& connected) {
+  if (!is_per_user || is_group_policy) return false;
+  if (now == CardNow::kConnecting) return false;
+  constexpr size_t kPrefixLen = (sizeof(kMedxferProfilePrefix) / sizeof(wchar_t)) - 1;
+  if (name.size() <= kPrefixLen || name.compare(0, kPrefixLen, kMedxferProfilePrefix) != 0) {
+    return false;
+  }
+  if (now == CardNow::kConnected && connected == name) return false;
+  return true;
+}
+
 #endif  // RUNNER_WIFI_JOIN_STATE_H_
