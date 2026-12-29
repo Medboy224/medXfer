@@ -88,6 +88,8 @@ class _Hotspot implements Hotspot {
   final starts = <bool>[];
   final joins = <String>[];
   PlatformException? startError; // the system refusing the network
+  int wifiPanelOpens = 0;
+  bool Function()? onOpenWifiPanel;
 
   @override
   bool get supported => true;
@@ -122,7 +124,10 @@ class _Hotspot implements Hotspot {
   @override
   Future<int> joinedNetwork() async => 0;
   @override
-  Future<bool> openWifiPanel({bool always = false}) async => true;
+  Future<bool> openWifiPanel({bool always = false}) async {
+    wifiPanelOpens++;
+    return onOpenWifiPanel?.call() ?? true;
+  }
   @override
   Future<int> otherWifi() async => 0;
   @override
@@ -304,6 +309,71 @@ void main() {
       await _settle();
       expect(steps('ble_server').single['conn'], 'held:BC:A8');
       expect(radio.replies['held:BC:A8'], isNotNull);
+    });
+
+    test('#414: the computer recovers a phone via fallback recognition after its held link drops', () async {
+      BleLink.waitsForHolds = true;
+      final within = BleLink.holdWithin;
+      BleLink.holdWithin = const Duration(milliseconds: 60);
+      addTearDown(() => BleLink.holdWithin = within);
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+      });
+      await link.start();
+      radio.add(const BleSeen('46:90', -55, holds: true));
+      await _settle();
+      radio.add(const BleHeld('conn-1', held: true));
+      await _settle();
+      expect(link.devices.map((d) => (d.device, d.name)), [('conn-1', 'medXfer-6e2a')]);
+
+      // The phone's held link drops while its advertisement keeps coming.
+      radio.add(const BleHeld('conn-1', held: false));
+      await _settle();
+      expect(link.devices, isEmpty);
+      radio.add(const BleSeen('46:90', -55, holds: true));
+      await _until(() => link.devices.isNotEmpty, within: const Duration(milliseconds: 500));
+      expect(link.devices.map((d) => (d.device, d.name)), [('46:90', 'medXfer-6e2a')]);
+    });
+
+    test('#414: the computer re-lists a phone over a new held link without touching its advertisement', () async {
+      BleLink.waitsForHolds = true;
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+      });
+      await link.start();
+      radio.add(const BleSeen('46:90', -55, holds: true));
+      await _settle();
+      radio.add(const BleHeld('conn-1', held: true));
+      await _settle();
+      radio.add(const BleHeld('conn-1', held: false));
+      await _settle();
+      expect(link.devices, isEmpty);
+
+      // The phone reconnects its held link promptly: recognized on conn-2, 46:90 untouched.
+      radio.add(const BleHeld('conn-2', held: true));
+      await _settle();
+      expect(link.devices.map((d) => (d.device, d.name)), [('conn-2', 'medXfer-6e2a')]);
+      expect(steps('ble_client').where((p) => p['conn'] == '46:90'), isEmpty);
+    });
+
+    test('#414: the phone re-establishes a dropped held link when the computer keeps advertising', () async {
+      BleLink.waitsForHolds = false;
+      _client(core, {
+        'recognize': {'suffix': '4f2a', 'trusted': false},
+      });
+      await link.start();
+      radio.add(const BleSeen('BC:A8', -50));
+      await _settle();
+      radio.add(const BleHeld('BC:A8', held: true));
+      await _settle();
+      expect(steps('ble_client').where((p) => p['step'] == 'hello' && p['conn'] == 'BC:A8'), hasLength(1));
+
+      // Link dropped, then the computer's next advertisement triggers a fresh recognition to re-hold.
+      radio.add(const BleHeld('BC:A8', held: false));
+      await _settle();
+      radio.add(const BleSeen('BC:A8', -50));
+      await _settle();
+      expect(steps('ble_client').where((p) => p['step'] == 'hello' && p['conn'] == 'BC:A8'), hasLength(2));
     });
   });
 
@@ -1021,6 +1091,93 @@ void main() {
       expect(received, hasLength(2));
       expect((received[0] as BleRadioState).enabled, isFalse);
       expect((received[1] as BleRadioState).enabled, isTrue);
+    });
+  });
+
+  group('#366: Wi-Fi required before BLE pairing exchange, 5 GHz preferred', () {
+    test('#366: touch with Wi-Fi off does not start BLE exchange or ask for a PIN', () async {
+      radio.bands = (create: 1, join: 0);
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+        'pin_ready': {'ready': true},
+      });
+      await link.start();
+      expect(link.wifiOff, isTrue);
+      radio.add(const BleSeen('11:11', -60));
+      await _settle();
+      final peer = link.devices.single;
+      await link.connect(peer);
+      expect(steps('ble_client').where((p) => p['step'] == 'pin_wanted'), isEmpty);
+      expect(link.stage, BleStage.wifiOff);
+      expect(link.target, peer);
+    });
+
+    test('#366: connectWithWifiOn turns Wi-Fi on, resumes touch, and completes at 5 GHz', () async {
+      radio.bands = (create: 1, join: 0);
+      hotspot.onOpenWifiPanel = () {
+        radio.bands = (create: 3, join: 3);
+        return true;
+      };
+      _client(core, {
+        'recognize': {'suffix': 'ab12', 'trusted': true, 'fingerprint': 'FPA', 'alias': 'Phone'},
+        'reply': {
+          'fingerprint': 'FPA',
+          'outcome': 1,
+          'band': 2,
+          'network': {
+            'ssid': 'DIRECT-KQ-medXfer',
+            'passphrase': 'K3PQ8Z2MXA7D',
+            'security': 1,
+            'band': 2,
+            'port': 18887,
+            'addrs': ['192.168.49.1'],
+          },
+        },
+      });
+      core.on('pair', (_) => const FakeAnswer());
+      await link.start();
+      expect(link.wifiOff, isTrue);
+      radio.add(const BleSeen('33:33', -40));
+      await _settle();
+      final peer = link.devices.single;
+
+      await link.connect(peer);
+      expect(link.stage, BleStage.wifiOff);
+      expect(steps('ble_client').where((p) => p['step'] == 'trusted'), isEmpty);
+
+      await link.connectWithWifiOn(peer);
+      expect(hotspot.wifiPanelOpens, 1);
+      expect(link.wifiOff, isFalse);
+      final trusted = steps('ble_client').firstWhere((p) => p['step'] == 'trusted');
+      expect((trusted['create'], trusted['join']), (3, 3));
+      expect(hotspot.joins, ['DIRECT-KQ-medXfer WifiBand.ghz5']);
+      expect(link.lastTimings, contains('joined ghz5'));
+      expect(link.stage, BleStage.idle);
+    });
+
+    test('#366: connectWithWifiOn resets when Wi-Fi stays off; turnWifiOn refreshes wifiOff', () async {
+      radio.bands = (create: 1, join: 0);
+      hotspot.onOpenWifiPanel = () => false;
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+      });
+      await link.start();
+      radio.add(const BleSeen('11:11', -60));
+      await _settle();
+      final peer = link.devices.single;
+
+      await link.connect(peer);
+      expect(link.stage, BleStage.wifiOff);
+      await link.connectWithWifiOn(peer);
+      expect((link.stage, link.target, link.wifiOff), (BleStage.idle, null, true));
+      expect(steps('ble_client').where((p) => p['step'] == 'pin_wanted'), isEmpty);
+
+      hotspot.onOpenWifiPanel = () {
+        radio.bands = (create: 3, join: 3);
+        return true;
+      };
+      await link.turnWifiOn();
+      expect(link.wifiOff, isFalse);
     });
   });
 }

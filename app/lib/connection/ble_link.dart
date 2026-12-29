@@ -26,7 +26,10 @@ import 'pair_link.dart';
 
 /// A device seen by BLE, and what its recognition told (BLE-04).
 class BleDevice {
-  BleDevice(this.device);
+  BleDevice(this.device) : firstSeen = DateTime.now() {
+    seenAt = firstSeen;
+    holdWaitFrom = firstSeen;
+  }
 
   /// Its BLE address, which the system changes now and then; on a computer, a phone's held link
   /// ([BleHeld]).
@@ -39,10 +42,17 @@ class BleDevice {
 
   /// A phone that connects to the computers it finds ([BleSeen.holds]).
   bool holds = false;
-  final DateTime firstSeen = DateTime.now();
+
+  /// Phone side: a held link to this computer dropped; re-recognize on the next advertisement (#414).
+  bool rehold = false;
+  bool reholdSeen = false;
+  final DateTime firstSeen;
 
   /// When the radio last said it advertises: a device silent for [BleLink.forgetAfter] is gone.
-  DateTime seenAt = DateTime.now();
+  late DateTime seenAt;
+
+  /// Computer side: start of the current [BleLink.holdWithin] wait window before fallback (#414).
+  late DateTime holdWaitFrom;
 
   /// A recognition failed: not tried again before then, for the others to have their turn.
   DateTime retryAt = DateTime(0);
@@ -59,6 +69,7 @@ class BleDevice {
 
   bool get recognized => suffix != null;
   bool get trusted => fingerprint != null;
+  bool get _needsRecognize => !recognized || (rehold && reholdSeen);
 
   /// At the edge of reach ([BleLink.weakRssi]).
   bool get weak => rssi != 0 && rssi <= BleLink.weakRssi;
@@ -66,7 +77,7 @@ class BleDevice {
 }
 
 /// Where the exchange this device started stands.
-enum BleStage { idle, asking, pinNeeded, confirming, networking, connecting, waiting, failed }
+enum BleStage { idle, wifiOff, asking, pinNeeded, confirming, networking, connecting, waiting, failed }
 
 /// Bands as the core takes them: bit 0 2.4 GHz, bit 1 5 GHz.
 const _band5 = 2;
@@ -163,6 +174,8 @@ class BleLink extends ChangeNotifier {
   BleDevice? _target;
   BleStage _stage = BleStage.idle;
   String? _failure;
+  bool _wifiOff = false;
+  bool _checkingWifi = false;
 
   bool get supported => ble.supported;
 
@@ -172,8 +185,20 @@ class BleLink extends ChangeNotifier {
   /// Why BLE does not run: unsupported, permission, bluetooth_off, or the system's error.
   String? get problem => _problem;
 
+  /// True when this device can join networks but its Wi-Fi radio is off (#366).
+  bool get wifiOff => _wifiOff;
+
   /// The devices seen and recognized, of mutual trust first, then the nearest.
-  List<BleDevice> get devices => _devices.values.where((d) => d.recognized).toList()..sort((a, b) => a.trusted != b.trusted ? (a.trusted ? -1 : 1) : b.rssi.compareTo(a.rssi));
+  List<BleDevice> get devices {
+    final heldSuffixes = {
+      for (final d in _devices.values)
+        if (d.held && d.suffix != null) d.suffix!,
+    };
+    return _devices.values
+        .where((d) => d.recognized && (d.held || !heldSuffixes.contains(d.suffix)))
+        .toList()
+      ..sort((a, b) => a.trusted != b.trusted ? (a.trusted ? -1 : 1) : b.rssi.compareTo(a.rssi));
+  }
 
   BleDevice? get target => _target;
   BleStage get stage => _stage;
@@ -212,6 +237,11 @@ class BleLink extends ChangeNotifier {
           }
           _running = true;
           _forget ??= Timer.periodic(const Duration(seconds: 1), (_) => _forgetSilent());
+          await _refreshWifiOff(notify: false);
+          if (gen != _gen || !_wanted) {
+            await ble.stop();
+            return;
+          }
           debugPrint('ble: started${_scanOnly ? ', scan only' : ''}, ${clock.elapsedMilliseconds} ms');
         } on PlatformException catch (e) {
           if (gen != _gen || !_wanted) return;
@@ -243,8 +273,57 @@ class BleLink extends ChangeNotifier {
     if (await ble.turnOn()) await start();
   }
 
+  bool _setWifiOff(bool off, {bool notify = true}) {
+    if (_wifiOff == off) return off;
+    _wifiOff = off;
+    if (notify && !_disposed) notifyListeners();
+    return off;
+  }
+
+  Future<bool> _refreshWifiOff({bool notify = true}) async {
+    if (!connection.hotspot.canJoin) return _setWifiOff(false, notify: notify);
+    try {
+      final own = await ble.wifiBands();
+      return _setWifiOff(own.join == 0, notify: notify);
+    } on PlatformException {
+      return _wifiOff;
+    }
+  }
+
+  /// Re-reads whether Wi-Fi is off, e.g. when returning from system settings (#366).
+  Future<void> refreshWifi() async {
+    if (!_running) return;
+    await _refreshWifiOff();
+  }
+
+  /// Opens the system's Wi-Fi panel and refreshes [wifiOff] (#366).
+  Future<void> turnWifiOn() async {
+    await connection.hotspot.openWifiPanel();
+    if (_running) await _refreshWifiOff();
+  }
+
+  /// Opens the system's Wi-Fi panel, then resumes connecting to [d] if Wi-Fi is now on (#366).
+  Future<void> connectWithWifiOn(BleDevice d) async {
+    if (_target != d || _stage != BleStage.wifiOff) return;
+    await connection.hotspot.openWifiPanel();
+    if (_disposed || !_running || _target != d || _stage != BleStage.wifiOff) return;
+    if (await _refreshWifiOff(notify: false)) {
+      if (_disposed || _target != d || _stage != BleStage.wifiOff) return;
+      reset();
+      return;
+    }
+    _stage = BleStage.idle;
+    await connect(d);
+  }
+
   void _clearRunning() {
     _running = false;
+    _wifiOff = false;
+    _heldAt = DateTime(0);
+    if (_stage == BleStage.wifiOff) {
+      _target = null;
+      _stage = BleStage.idle;
+    }
     _forget?.cancel();
     _forget = null;
     _afterQuiet?.cancel();
@@ -281,7 +360,7 @@ class BleLink extends ChangeNotifier {
   void _follow() {
     final inSession = connection.session != null;
     if (inSession) _mark('session');
-    if (inSession && _stage == BleStage.waiting) {
+    if (inSession && (_stage == BleStage.waiting || _stage == BleStage.wifiOff)) {
       _target = null;
       _set(BleStage.idle);
     }
@@ -327,7 +406,8 @@ class BleLink extends ChangeNotifier {
               ..seenAt = DateTime.now();
         if (holds && !d.holds) debugPrint('ble: $device holds');
         d.holds = d.holds || holds;
-        if (!d.recognized) _recognizeNext();
+        if (d.rehold) d.reholdSeen = true;
+        if (d._needsRecognize) _recognizeNext();
         notifyListeners();
       case BleHeld(:final conn, :final held):
         if (!_running) return;
@@ -336,14 +416,35 @@ class BleLink extends ChangeNotifier {
           if (known == null) return;
           debugPrint('ble: $conn released');
           known.held = false;
-          // A computer: the phone's link was its only way to it.
-          if (waitsForHolds) _devices.remove(conn);
+          if (waitsForHolds) {
+            _devices.remove(conn);
+            // Reset hold tracking so a still-advertising phone gets one fresh window before fallback (#414).
+            final now = DateTime.now();
+            if (!_devices.values.any((o) => o.held)) _heldAt = DateTime(0);
+            for (final d in _devices.values) {
+              if (!d.recognized && d.holds) {
+                d
+                  ..holdWaitFrom = now
+                  ..retryAt = now.add(holdWithin);
+              }
+            }
+            _recognizeNext();
+          } else {
+            known
+              ..rehold = true
+              ..reholdSeen = false
+              ..failures = 0
+              ..retryAt = DateTime(0);
+          }
           notifyListeners();
           return;
         }
         if (known != null) {
           // A phone: its link with this computer kept.
-          known.held = true;
+          known
+            ..held = true
+            ..rehold = false
+            ..reholdSeen = false;
           debugPrint('ble: holding $conn');
           return;
         }
@@ -419,7 +520,7 @@ class BleLink extends ChangeNotifier {
     }
     final waiting = [
       for (final d in _devices.values)
-        if (!d.recognized && !now.isBefore(d.retryAt) && !_waitsForLink(d, now)) d,
+        if (d != _target && d._needsRecognize && !now.isBefore(d.retryAt) && !_waitsForLink(d, now)) d,
     ]..sort((a, b) => b.seenAt.compareTo(a.seenAt));
     if (waiting.isEmpty) return _tryLater(now);
     final d = waiting.first;
@@ -439,13 +540,12 @@ class BleLink extends ChangeNotifier {
       if (d.retryAt.isBefore(heard)) d.retryAt = heard;
       return true;
     }
-    if (_heldAt.isAfter(d.firstSeen)) {
-      // Looked at again later, not at once: its time past, the scheduler spun, the computer's
-      // app frozen (real test of 18 November 2026).
+    if (_heldAt.isAfter(d.holdWaitFrom) && _devices.values.any((o) => o.held)) {
+      // Postpone while an active held link exists; never spin the scheduler (#414).
       if (!d.retryAt.isAfter(now)) d.retryAt = now.add(holdWithin);
       return true;
     }
-    final until = d.firstSeen.add(holdWithin);
+    final until = d.holdWaitFrom.add(holdWithin);
     if (!now.isBefore(until)) return false;
     if (d.retryAt.isBefore(until)) d.retryAt = until; // tried then, if still unrecognized
     return true;
@@ -456,7 +556,7 @@ class BleLink extends ChangeNotifier {
   void _tryLater(DateTime now) {
     final later = [
       for (final d in _devices.values)
-        if (!d.recognized) d.retryAt,
+        if (d != _target && d._needsRecognize) d.retryAt,
     ];
     if (later.isEmpty) return;
     final at = later.reduce((a, b) => a.isBefore(b) ? a : b);
@@ -487,6 +587,7 @@ class BleLink extends ChangeNotifier {
   /// to create it.
   Future<WifiBands> _bands() async {
     final own = await ble.wifiBands();
+    if (connection.hotspot.canJoin) _setWifiOff(own.join == 0);
     return connection.cannotCreate ? (create: 0, join: own.join) : own;
   }
 
@@ -574,7 +675,10 @@ class BleLink extends ChangeNotifier {
       d
         ..suffix = peer['suffix'] as String?
         ..alias = peer['alias'] as String?
-        ..fingerprint = peer['fingerprint'] as String?;
+        ..fingerprint = peer['fingerprint'] as String?
+        ..rehold = false
+        ..reholdSeen = false
+        ..failures = 0;
       // The alias a user gave a trusted device stays out of the log (chapter 13, #381 M-6).
       debugPrint('ble: ${d.device} is ${d.trusted ? 'a trusted device' : d.name}, ${clock.elapsedMilliseconds} ms');
       // Its connection closed: kept open, the other's recognition of this device hung over it
@@ -653,8 +757,19 @@ class BleLink extends ChangeNotifier {
   /// The radio dropping an exchange, the touch runs again by itself ([touchTries]); still
   /// dropped, it fails, `far` when the signal is weak.
   Future<void> connect(BleDevice d) async {
-    if (_stage != BleStage.idle && _stage != BleStage.failed) return;
+    if (_checkingWifi || (_stage != BleStage.idle && _stage != BleStage.failed)) return;
     if (connection.session != null || connection.connecting != null) return;
+    _checkingWifi = true;
+    final wifiOff = await _refreshWifiOff();
+    _checkingWifi = false;
+    if (_disposed || !_running || (_stage != BleStage.idle && _stage != BleStage.failed)) return;
+    if (connection.session != null || connection.connecting != null) return;
+    if (wifiOff) {
+      // Require Wi-Fi before starting BLE pairing so PINs are not wasted on no_band (#366).
+      _target = d;
+      _set(BleStage.wifiOff);
+      return;
+    }
     _target = d;
     _clock = null;
     _startClock('touched');

@@ -15,6 +15,7 @@ import 'package:medxfer/core/fake_core.dart';
 import 'package:medxfer/features/connect/connect_screen.dart';
 import 'package:medxfer/platform/ble.dart';
 import 'package:medxfer/platform/folders.dart';
+import 'package:medxfer/platform/hotspot.dart';
 import 'package:medxfer/settings.dart';
 import 'package:medxfer/transfer/history.dart';
 
@@ -33,6 +34,7 @@ class _Radio implements Ble {
   bool canAdvertise = true; // no peripheral role: Windows says no_advertiser
   int asked = 0;
   bool dropping = false; // out of reach: each exchange fails
+  WifiBands bands = (create: 3, join: 3);
 
   void add(BleEvent e) => _events.add(e);
 
@@ -73,7 +75,23 @@ class _Radio implements Ble {
   @override
   Future<void> release(String device) async {}
   @override
-  Future<WifiBands> wifiBands() async => (create: 3, join: 3);
+  Future<WifiBands> wifiBands() async => bands;
+}
+
+class _WifiHotspot extends NoHotspot {
+  _WifiHotspot({required this.onOpenWifiPanel});
+
+  final bool Function() onOpenWifiPanel;
+  int panelOpens = 0;
+
+  @override
+  bool get canJoin => true;
+
+  @override
+  Future<bool> openWifiPanel({bool always = false}) async {
+    panelOpens++;
+    return onOpenWifiPanel();
+  }
 }
 
 final _data = base64Encode([1, 2, 3]);
@@ -110,8 +128,8 @@ FakeCore _core(Map<String, Map<String, Object?>> steps) => FakeCore()
     ),
   );
 
-Future<AppState> _app(WidgetTester tester, FakeCore core, _Radio radio) async {
-  final state = AppState(core: core, folders: const _TestFolders(), ble: radio, history: MemoryHistoryStore());
+Future<AppState> _app(WidgetTester tester, FakeCore core, _Radio radio, {Hotspot hotspot = const NoHotspot()}) async {
+  final state = AppState(core: core, folders: const _TestFolders(), ble: radio, hotspot: hotspot, history: MemoryHistoryStore());
   tester.platformDispatcher.localesTestValue = [const Locale('fr')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   tester.view.physicalSize = const Size(1080, 2400);
@@ -259,5 +277,78 @@ void main() {
     await tester.pumpAndSettle();
     await _reveal(tester, find.text('medXfer-6e2a'));
     expect(find.text('medXfer-6e2a'), findsOneWidget);
+  });
+
+  testWidgets('#366: Wi-Fi off shows banner, prompts to turn Wi-Fi on before PIN, then resumes to PIN', (tester) async {
+    final radio = _Radio()..bands = (create: 1, join: 0);
+    final hotspot = _WifiHotspot(
+      onOpenWifiPanel: () {
+        radio.bands = (create: 3, join: 3);
+        return true;
+      },
+    );
+    final core = _core({
+      'recognize': {'suffix': '6e2a', 'trusted': false},
+      'pin_ready': {'ready': true},
+    });
+    await _app(tester, core, radio, hotspot: hotspot);
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pumpAndSettle();
+
+    await _reveal(tester, find.byKey(const Key('ble-wifi-status')));
+    expect(find.byKey(const Key('ble-wifi-action')), findsOneWidget);
+
+    radio.add(const BleSeen('11:11', -60));
+    await tester.pumpAndSettle();
+    await _reveal(tester, find.text('medXfer-6e2a'));
+    await tester.tap(find.text('medXfer-6e2a'));
+    await tester.pumpAndSettle();
+
+    // Wi-Fi dialog shown before any BLE PIN request.
+    expect(find.byKey(const Key('ble-wifi-off')), findsOneWidget);
+    expect(find.byKey(const Key('pin-field')), findsNothing);
+    expect(core.calls.where((c) => c.action == 'ble_client' && c.payload['step'] == 'pin_wanted'), isEmpty);
+
+    await tester.tap(find.byKey(const Key('ble-wifi-turn-on')));
+    await tester.pumpAndSettle();
+    expect(hotspot.panelOpens, 1);
+    expect(find.byKey(const Key('ble-wifi-off')), findsNothing);
+    expect(find.text('Tapez le PIN affiché sur medXfer-6e2a.'), findsOneWidget);
+    expect(find.byKey(const Key('ble-wifi-status')), findsNothing);
+  });
+
+  testWidgets('#366: cancelling Wi-Fi dialog keeps BLE idle; banner button turns Wi-Fi on', (tester) async {
+    final radio = _Radio()..bands = (create: 1, join: 0);
+    final hotspot = _WifiHotspot(
+      onOpenWifiPanel: () {
+        radio.bands = (create: 3, join: 3);
+        return true;
+      },
+    );
+    final core = _core({
+      'recognize': {'suffix': '6e2a', 'trusted': false},
+      'pin_ready': {'ready': true},
+    });
+    await _app(tester, core, radio, hotspot: hotspot);
+    await tester.tap(find.byKey(const Key('connect')));
+    await tester.pumpAndSettle();
+
+    radio.add(const BleSeen('11:11', -60));
+    await tester.pumpAndSettle();
+    await _reveal(tester, find.text('medXfer-6e2a'));
+    await tester.tap(find.text('medXfer-6e2a'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ble-wifi-off')), findsOneWidget);
+
+    await tester.tap(find.text('Annuler'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ble-wifi-off')), findsNothing);
+    expect(core.calls.where((c) => c.action == 'ble_client' && c.payload['step'] == 'pin_wanted'), isEmpty);
+
+    await _reveal(tester, find.byKey(const Key('ble-wifi-action')));
+    await tester.tap(find.byKey(const Key('ble-wifi-action')));
+    await tester.pumpAndSettle();
+    expect(hotspot.panelOpens, 1);
+    expect(find.byKey(const Key('ble-wifi-status')), findsNothing);
   });
 }
