@@ -59,9 +59,8 @@ func TestSendFromOpenFiles(t *testing.T) {
 	}
 	cancel()
 	<-served
-	root := filepath.Join(out, offer.Root)
 	for i, it := range offer.Items {
-		got, err := os.ReadFile(filepath.Join(root, it.Path))
+		got, err := os.ReadFile(expectedPath(out, it.Path))
 		if err != nil || !bytes.Equal(got, contents[filepath.FromSlash(names[i])]) {
 			t.Fatalf("%s received with %d bytes (%v)", it.Path, len(got), err)
 		}

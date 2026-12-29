@@ -66,7 +66,7 @@ func TestOfferTooBigIsRefusedBeforeAnyByte(t *testing.T) {
 	restore() // room again
 	pair.Receiver.Request("respond_offer", map[string]any{"accept": true})
 	pair.WaitTransferDone(0)
-	if got, _ := os.ReadFile(filepath.Join(recvDir, "f.bin")); !bytes.Equal(got, data) {
+	if got, _ := os.ReadFile(filepath.Join(recvDir, "Other", "f.bin")); !bytes.Equal(got, data) {
 		t.Fatal("the offer accepted with room differs")
 	}
 }
@@ -94,7 +94,7 @@ func TestDiskFullPausesTheTransfer(t *testing.T) {
 	if e.Event != "disk_full" || ev["code"] != "DISK_FULL" {
 		t.Fatalf("on a full disk: %s %s; want disk_full", e.Event, e.Data)
 	}
-	if _, err := os.Stat(filepath.Join(recvDir, "f.bin"+store.PartSuffix)); err != nil {
+	if _, err := os.Stat(filepath.Join(recvDir, "Other", "f.bin"+store.PartSuffix)); err != nil {
 		t.Fatalf("the partial file was not kept: %v", err)
 	}
 	pair.Receiver.ExpectNoEvent("item_failed", 300*time.Millisecond)
@@ -102,7 +102,7 @@ func TestDiskFullPausesTheTransfer(t *testing.T) {
 	full.Store(false) // room again
 	pair.Receiver.Request("resume", nil)
 	pair.WaitTransferDone(30 * time.Second)
-	if got, _ := os.ReadFile(filepath.Join(recvDir, "f.bin")); !bytes.Equal(got, data) {
+	if got, _ := os.ReadFile(filepath.Join(recvDir, "Other", "f.bin")); !bytes.Equal(got, data) {
 		t.Fatal("the file received across a full disk differs")
 	}
 }
@@ -119,7 +119,8 @@ func TestNoProbeInTheReceiveFolder(t *testing.T) {
 	stop := make(chan struct{})
 	strange := make(chan string, 1)
 	go func() {
-		allowed := map[string]bool{"f.bin": true, "f.bin" + store.PartSuffix: true, "f.bin" + store.JournalSuffix: true}
+		topAllowed := map[string]bool{"Other": true}
+		catAllowed := map[string]bool{"f.bin": true, "f.bin" + store.PartSuffix: true, "f.bin" + store.JournalSuffix: true}
 		for {
 			select {
 			case <-stop:
@@ -128,9 +129,19 @@ func TestNoProbeInTheReceiveFolder(t *testing.T) {
 			}
 			entries, _ := os.ReadDir(recvDir)
 			for _, e := range entries {
-				if !allowed[e.Name()] {
+				if !topAllowed[e.Name()] {
 					select {
 					case strange <- e.Name():
+					default:
+					}
+					return
+				}
+			}
+			catEntries, _ := os.ReadDir(filepath.Join(recvDir, "Other"))
+			for _, e := range catEntries {
+				if !catAllowed[e.Name()] {
+					select {
+					case strange <- filepath.Join("Other", e.Name()):
 					default:
 					}
 					return

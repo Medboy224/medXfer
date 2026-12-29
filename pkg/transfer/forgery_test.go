@@ -73,7 +73,10 @@ func TestSenderCannotForgeAResumeJournal(t *testing.T) {
 		t.Run(fmt.Sprintf("wrong digest %v", wrongDigest), func(t *testing.T) {
 			out := t.TempDir()
 			theirs := []byte("another program's download, in progress")
-			foreign := filepath.Join(out, "target"+store.PartSuffix)
+			foreign := filepath.Join(out, "Other", "target"+store.PartSuffix)
+			if err := os.MkdirAll(filepath.Dir(foreign), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(foreign, theirs, 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -111,7 +114,7 @@ func TestSenderCannotPlantATemporaryRootFolder(t *testing.T) {
 	out := t.TempDir()
 	folder, folderPaths, _ := tree(t, []int{testChunk, testChunk})
 	p := newOfferPair(t)
-	key := knownKey("medxfer-v1-root", p.device.Fingerprint, "folder", int64(len(folder.Items)), folder.TotalBytes)
+	key := knownKey("medxfer-v1-root", p.device.Fingerprint, "Folders/folder", int64(len(folder.Items)), folder.TotalBytes)
 	name := ".medxfer-" + hex.EncodeToString(key[:8])
 	kept := []byte("received earlier: the user's file")
 	planted, plantedPaths := single(t, name, kept)
@@ -120,13 +123,19 @@ func TestSenderCannotPlantATemporaryRootFolder(t *testing.T) {
 	if res := runOffer(t, p.receiver(out), p.addr, planted); res[0].State != ItemDone {
 		t.Fatalf("the file was not received: %+v", res[0])
 	}
+	// Also place a user file directly under Folders/ with the forged temporary name.
+	inFolders := filepath.Join(out, "Folders", name)
+	writeUserFile(t, inFolders, string(kept))
 
 	q := p.again(t)
 	q.serve(t, folder, folderPaths)
 	folder.TransferID = q.id.String()
 	res := runOffer(t, q.receiver(out), q.addr, folder)
-	if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || !bytes.Equal(got, kept) {
+	if got, err := os.ReadFile(filepath.Join(out, "Other", name)); err != nil || !bytes.Equal(got, kept) {
 		t.Fatalf("%s, received earlier, was removed or changed (%v); the items: %+v", name, err, res)
+	}
+	if got, err := os.ReadFile(inFolders); err != nil || !bytes.Equal(got, kept) {
+		t.Fatalf("Folders/%s was removed or changed (%v)", name, err)
 	}
 }
 

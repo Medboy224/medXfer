@@ -148,7 +148,7 @@ void main() {
     await _settle();
     await _settle();
     final h = store.entries.single;
-    expect((h.direction, h.outcome, h.folder, h.files), (Direction.received, Outcome.completed, '/home/a/medXfer', 3));
+    expect((h.direction, h.outcome, h.folder, h.files), (Direction.received, Outcome.completed, '/home/a/medXfer/Folders', 3));
   });
 
   test('no room: refused by the core, the offer stays, the user is told', () async {
@@ -371,7 +371,7 @@ void main() {
       history: store,
       peerName: () => 'PC',
       downloadDir: () async => '/storage/emulated/0/medXfer',
-      placeFor: (o) async => const ReceivePlace('/storage/emulated/0/medXfer/Photos'),
+      placeFor: (o) async => const ReceivePlace('/storage/emulated/0/medXfer'),
     );
     t.take(CoreEvent('incoming_offer', data: {
       'device_name': 'PC',
@@ -381,13 +381,13 @@ void main() {
       'items': [_q(0, 'Vacances/a.jpg', 1, 'pending'), _q(1, 'Vacances/b.jpg', 1, 'pending')],
     }));
     await t.accept();
-    expect(core.calls.last.payload, {'accept': true, 'save_dir': '/storage/emulated/0/medXfer/Photos'});
+    expect(core.calls.last.payload, {'accept': true, 'save_dir': '/storage/emulated/0/medXfer'});
     t.take(CoreEvent('transfer_complete', data: {
       'items': [_q(0, 'Vacances/a.jpg', 1, 'completed'), _q(1, 'Vacances/b.jpg', 1, 'completed')],
     }));
     await _settle();
     await _settle();
-    expect(store.entries.single.folder, '/storage/emulated/0/medXfer/Photos');
+    expect(store.entries.single.folder, '/storage/emulated/0/medXfer/Folders');
   });
 
   test('Android sends by descriptor: the open files go to the core as items', () async {

@@ -61,7 +61,11 @@ func names(t *testing.T, dir string) []string {
 // file, and no part file stays.
 func TestUploadAccepted(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("the host's own"), 0o644); err != nil {
+	docsDir := filepath.Join(dir, "Documents")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docsDir, "a.txt"), []byte("the host's own"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s, g, rec := startGuest(t, Options{ReceiveDir: dir})
@@ -102,13 +106,19 @@ func TestUploadAccepted(t *testing.T) {
 		t.Fatalf("state at the end: %d %v", code, m)
 	}
 
-	if got := names(t, dir); strings.Join(got, ",") != "a (1).txt,a.txt,b.bin,vide.txt" {
-		t.Fatalf("files %v", got)
+	if got := names(t, dir); strings.Join(got, ",") != "Documents,Other" {
+		t.Fatalf("top folders %v", got)
 	}
-	if own, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(own) != "the host's own" {
+	if got := names(t, docsDir); strings.Join(got, ",") != "a (1).txt,a.txt,vide.txt" {
+		t.Fatalf("Documents files %v", got)
+	}
+	if got := names(t, filepath.Join(dir, "Other")); strings.Join(got, ",") != "b.bin" {
+		t.Fatalf("Other files %v", got)
+	}
+	if own, _ := os.ReadFile(filepath.Join(docsDir, "a.txt")); string(own) != "the host's own" {
 		t.Fatalf("the host's file overwritten: %q", own)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "a (1).txt")); string(got) != "0123456789" {
+	if got, _ := os.ReadFile(filepath.Join(docsDir, "a (1).txt")); string(got) != "0123456789" {
 		t.Fatalf("a (1).txt: %q", got)
 	}
 	kinds := strings.Join(rec.kinds(), ",")
@@ -205,8 +215,8 @@ func TestUploadTooBig(t *testing.T) {
 	if code, m := g.chunk(ticket, 0, 0, []byte("12345")); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("one byte too many: %d %v", code, m)
 	}
-	if got := names(t, dir); len(got) != 0 {
-		t.Fatalf("files left %v", got)
+	if got := names(t, filepath.Join(dir, "Documents")); len(got) != 0 {
+		t.Fatalf("files left in Documents %v", got)
 	}
 	if !strings.Contains(strings.Join(rec.kinds(), ","), "upload_cancelled") {
 		t.Fatalf("events %v", rec.kinds())
@@ -224,7 +234,7 @@ func TestUploadCancelled(t *testing.T) {
 	if resp := g.do("DELETE", "/api/uploads/"+ticket, s.Token(), nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("cancel: %d", resp.StatusCode)
 	}
-	if got := names(t, dir); strings.Join(got, ",") != "done.txt" {
+	if got := names(t, filepath.Join(dir, "Documents")); strings.Join(got, ",") != "done.txt" {
 		t.Fatalf("files %v", got)
 	}
 	if !strings.Contains(strings.Join(rec.kinds(), ","), "upload_cancelled") {
@@ -235,7 +245,7 @@ func TestUploadCancelled(t *testing.T) {
 	g.chunk(m["ticket"].(string), 0, 0, []byte("la"))
 	s.Close()
 	waitDone(t, s)
-	if got := names(t, dir); strings.Join(got, ",") != "done.txt" {
+	if got := names(t, filepath.Join(dir, "Documents")); strings.Join(got, ",") != "done.txt" {
 		t.Fatalf("after the session's end: %v", got)
 	}
 }
@@ -281,5 +291,82 @@ func TestUploadKeepsSession(t *testing.T) {
 	waitDone(t, s)
 	if s.Closed() != ClosedExpired {
 		t.Fatalf("closed %q", s.Closed())
+	}
+}
+
+// #459: Web Share uploads are sorted into English category folders under ReceiveDir.
+func TestUploadCategorizedByType(t *testing.T) {
+	dir := t.TempDir()
+	_, g, _ := startGuest(t, Options{ReceiveDir: dir, AutoAccept: true})
+	cases := []struct{ name, cat string }{
+		{"photo.jpg", "Images"},
+		{"clip.mp4", "Videos"},
+		{"song.mp3", "Audio"},
+		{"app.apk", "Apps"},
+		{"report.pdf", "Documents"},
+		{"data.bin", "Other"},
+	}
+	files := make([]UploadFile, len(cases))
+	for i, c := range cases {
+		files[i] = UploadFile{Name: c.name, Size: 3}
+	}
+	code, m := g.announce(files...)
+	if code != http.StatusCreated {
+		t.Fatalf("announce: %d %v", code, m)
+	}
+	ticket := m["ticket"].(string)
+	for i := range cases {
+		if code, cm := g.chunk(ticket, i, 0, []byte("abc")); code != http.StatusOK {
+			t.Fatalf("chunk %d: %d %v", i, code, cm)
+		}
+	}
+	for _, c := range cases {
+		want := filepath.Join(dir, c.cat, c.name)
+		if got, err := os.ReadFile(want); err != nil || string(got) != "abc" {
+			t.Fatalf("%s not in %s: %q (%v)", c.name, want, got, err)
+		}
+	}
+}
+
+// STO-11, #459: a regular file owned by the user sharing a category folder name is never
+// overwritten or deleted when an upload arrives.
+func TestUploadCategoryConflictDoesNotDeleteUserFile(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "Documents")
+	if err := os.WriteFile(blocker, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, g, _ := startGuest(t, Options{ReceiveDir: dir, AutoAccept: true})
+	code, m := g.announce(UploadFile{"a.txt", 3})
+	if code != http.StatusCreated {
+		t.Fatalf("announce: %d %v", code, m)
+	}
+	ticket := m["ticket"].(string)
+	if code, cm := g.chunk(ticket, 0, 0, []byte("abc")); code != http.StatusInternalServerError {
+		t.Fatalf("chunk against category file blocker: %d %v; want 500", code, cm)
+	}
+	if got, err := os.ReadFile(blocker); err != nil || string(got) != "keep me" {
+		t.Fatalf("user file altered: %q (%v)", got, err)
+	}
+}
+
+// STO-13, #459: a category folder symlink pointing outside ReceiveDir is refused by os.Root.
+func TestUploadSymlinkOutsideReceiveDirRefused(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "Documents")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, g, _ := startGuest(t, Options{ReceiveDir: dir, AutoAccept: true})
+	code, m := g.announce(UploadFile{"a.txt", 3})
+	if code != http.StatusCreated {
+		t.Fatalf("announce: %d %v", code, m)
+	}
+	ticket := m["ticket"].(string)
+	if code, cm := g.chunk(ticket, 0, 0, []byte("abc")); code != http.StatusInternalServerError {
+		t.Fatalf("chunk through escaping symlink: %d %v; want 500", code, cm)
+	}
+	if got := names(t, outside); len(got) != 0 {
+		t.Fatalf("wrote outside ReceiveDir: %v", got)
 	}
 }

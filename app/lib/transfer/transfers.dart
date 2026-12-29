@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/core.dart';
 import '../platform/file_picker.dart';
+import '../platform/storage.dart' show typeFolderFor;
 import 'history.dart';
 import 'receive_folders.dart';
 
@@ -596,7 +597,13 @@ class Transfers extends ChangeNotifier {
   }
 
   Future<void> _record(ActiveTransfer a, Outcome outcome) async {
-    final folder = a.direction == Direction.received ? (_receiveDir ?? await downloadDir()) : '';
+    var folder = '';
+    if (a.direction == Direction.received) {
+      final base = _receiveDir ?? await downloadDir();
+      final paths = a.items.isEmpty ? [if (a.name.isNotEmpty) a.name] : [for (final i in a.items) i.path];
+      final sub = typeFolderFor(paths);
+      folder = sub.isEmpty ? base : '$base/$sub';
+    }
     await _remember(
       HistoryEntry(
         at: DateTime.now(),

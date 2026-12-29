@@ -111,7 +111,7 @@ func resumeWithRoom(t *testing.T, r *Receiver, d *fullDisk, done chan []ItemResu
 	case <-time.After(30 * time.Second):
 		t.Fatal("the transfer did not go on after the resume")
 	}
-	want := filepath.Join(out, "f.bin")
+	want := filepath.Join(out, "Other", "f.bin")
 	if res[0].State != ItemDone || res[0].SavedPath != want {
 		t.Fatalf("after the resume: %+v; want done in %s", res[0], want)
 	}
@@ -132,7 +132,7 @@ func TestDiskFullPausesThenResumes(t *testing.T) {
 	out := t.TempDir()
 	r, ev, done, data := pausedOnFullDisk(t, d, out)
 	for _, suffix := range []string{store.PartSuffix, store.JournalSuffix} {
-		if _, err := os.Stat(filepath.Join(out, "f.bin"+suffix)); err != nil {
+		if _, err := os.Stat(filepath.Join(out, "Other", "f.bin"+suffix)); err != nil {
 			t.Fatalf("the partial file was not kept: %v", err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestDiskFullBeforeTheJournal(t *testing.T) {
 	out := t.TempDir()
 	r, _, done, data := pausedOnFullDisk(t, d, out)
 	for _, suffix := range []string{store.PartSuffix, store.JournalSuffix} {
-		if _, err := os.Stat(filepath.Join(out, "f.bin"+suffix)); err == nil {
+		if _, err := os.Stat(filepath.Join(out, "Other", "f.bin"+suffix)); err == nil {
 			t.Fatalf("%s without a journal was left on the full disk", suffix)
 		}
 	}

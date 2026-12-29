@@ -268,7 +268,7 @@ func TestFolderGranularBatchTransfer(t *testing.T) {
 	pair.AcceptOffer(0)
 	pair.WaitTransferDone(0)
 
-	testkit.AssertTreesEqual(t, sendDir, recvDir)
+	testkit.AssertTreesEqual(t, sendDir, filepath.Join(recvDir, "Folders"))
 }
 
 func TestQRGeneration(t *testing.T) {
@@ -349,7 +349,7 @@ func TestBatchMultiFileResilienceAndErrorRecovery(t *testing.T) {
 
 	// A freeze or deadlock shows up as a missing transfer_complete.
 	pair.WaitTransferDone(15 * time.Second)
-	testkit.AssertTreesEqual(t, sendDir, recvDir)
+	testkit.AssertTreesEqual(t, sendDir, filepath.Join(recvDir, "Folders"))
 }
 
 func TestBatchItemFailedAdvance(t *testing.T) {
@@ -373,11 +373,11 @@ func TestBatchItemFailedAdvance(t *testing.T) {
 	pair.WaitTransferDone(0)
 
 	for _, name := range []string{"file_0.txt", "file_2.txt"} {
-		if _, err := os.Stat(filepath.Join(recvDir, "batch_with_skip", name)); err != nil {
+		if _, err := os.Stat(filepath.Join(recvDir, "Folders", "batch_with_skip", name)); err != nil {
 			t.Fatalf("Expected %s to exist: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(recvDir, "batch_with_skip", "file_1.txt")); err == nil {
+	if _, err := os.Stat(filepath.Join(recvDir, "Folders", "batch_with_skip", "file_1.txt")); err == nil {
 		t.Fatal("the skipped file_1.txt was received")
 	}
 }

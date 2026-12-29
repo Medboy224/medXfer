@@ -187,7 +187,7 @@ func (e *chaosEnv) iteration(t *testing.T, seed uint64, fault *string) {
 	b := makeBatch(t, rng)
 	parent := t.TempDir()
 	out := filepath.Join(parent, "out")
-	user := map[string]string{"keep.txt": "the user's file", filepath.Join("folder", "mine.txt"): "the user's folder"}
+	user := map[string]string{"keep.txt": "the user's file", filepath.Join("Folders", "folder", "mine.txt"): "the user's folder"}
 	for name, content := range user {
 		writeUserFile(t, filepath.Join(out, name), content)
 	}
@@ -232,7 +232,7 @@ func (e *chaosEnv) iteration(t *testing.T, seed uint64, fault *string) {
 
 // complete reports whether every file of b is in its root folder, and its marker gone.
 func complete(out string, b chaosBatch) bool {
-	root := filepath.Join(out, "folder (1)")
+	root := filepath.Join(out, "Folders", "folder (1)")
 	if _, err := os.Stat(filepath.Join(root, store.MarkerName)); err == nil {
 		return false
 	}
@@ -257,7 +257,7 @@ func checkChaos(t *testing.T, parent, out string, user map[string]string, b chao
 			t.Fatalf("the user's %s was changed: %q", name, got)
 		}
 	}
-	root := filepath.Join(out, "folder (1)")
+	root := filepath.Join(out, "Folders", "folder (1)")
 	seen := map[string]bool{}
 	err := filepath.WalkDir(out, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

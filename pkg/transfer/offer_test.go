@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Medboy224/medXfer/pkg/engine"
 	"github.com/Medboy224/medXfer/pkg/identity"
 	"github.com/Medboy224/medXfer/pkg/protocol"
 	"github.com/Medboy224/medXfer/pkg/securechan"
@@ -127,13 +129,21 @@ func (r *recorder) OnItem(e ItemEvent) {
 	}
 }
 
+func expectedPath(out, itemPath string) string {
+	slash := filepath.ToSlash(itemPath)
+	if strings.Contains(slash, "/") {
+		return filepath.Join(out, engine.CategoryFolders, filepath.FromSlash(slash))
+	}
+	return filepath.Join(out, engine.CategoryDir(slash), filepath.FromSlash(slash))
+}
+
 func checkFiles(t *testing.T, out string, offer protocol.Offer, contents [][]byte, only map[int]bool) {
 	t.Helper()
 	for i, it := range offer.Items {
 		if only != nil && !only[i] {
 			continue
 		}
-		got, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(it.Path)))
+		got, err := os.ReadFile(expectedPath(out, it.Path))
 		if err != nil || !bytes.Equal(got, contents[i]) {
 			t.Fatalf("item %d (%s) differs: %v", i, it.Path, err)
 		}
@@ -280,7 +290,7 @@ func TestOfferPauseAndSkipItem(t *testing.T) {
 		t.Fatalf("results %+v", results)
 	}
 	checkFiles(t, out, offer, contents, map[int]bool{0: true, 2: true})
-	if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(offer.Items[1].Path))); err == nil {
+	if _, err := os.Stat(expectedPath(out, offer.Items[1].Path)); err == nil {
 		t.Fatal("the paused item was requested")
 	}
 }

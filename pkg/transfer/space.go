@@ -79,17 +79,20 @@ func (r *Receiver) left(offer protocol.Offer) int64 {
 	defer root.Close()
 	ru := newPlan(r, offer)
 	ru.root = root
-	place, err := ru.findRoot()
-	switch {
-	case err != nil:
+	if err := ru.findRoots(); err != nil {
 		return offer.TotalBytes
-	case place.Skip:
-		return 0 // the whole offer is refused (D5)
-	case ru.inRoot && !place.Resume:
-		return offer.TotalBytes // a new root folder: nothing in it yet
 	}
 	var left int64
-	for _, st := range ru.items {
+	for i, st := range ru.items {
+		if f := ru.itemFolder[i]; f != nil {
+			switch {
+			case f.skip:
+				continue // folder refused by PolicySkip
+			case !f.resume:
+				left += st.it.Size // new folder root: nothing on disk yet
+				continue
+			}
+		}
 		left += ru.leftOf(st)
 	}
 	return left
@@ -101,7 +104,7 @@ func (ru *run) leftOf(st *item) int64 {
 	if err != nil {
 		return st.it.Size
 	}
-	pl, err := store.Resolve(ru.root, ru.itemName(safe), ru.params(st, false), ru.policy())
+	pl, err := store.Resolve(ru.root, ru.itemName(st, safe), ru.params(st, false), ru.policyFor(st))
 	switch {
 	case err != nil:
 		return st.it.Size

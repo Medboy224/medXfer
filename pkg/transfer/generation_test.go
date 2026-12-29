@@ -47,7 +47,7 @@ func TestChunkOfASetAsideGenerationIsNotCounted(t *testing.T) {
 	close(release)
 	r.Resume() // room again
 	res := <-done
-	want := filepath.Join(out, "f.bin")
+	want := filepath.Join(out, "Other", "f.bin")
 	if res[0].State != ItemDone {
 		t.Fatalf("after the resume: %+v; want done", res[0])
 	}

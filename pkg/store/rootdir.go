@@ -40,11 +40,23 @@ type RootPlace struct {
 // "Overwrite" behaves as "rename" for a folder: a folder of the user is never emptied nor
 // merged (decision D5); "skip" refuses the whole offer if base is taken.
 func ResolveRoot(root *os.Root, base string, key Key, policy Policy) (RootPlace, error) {
+	return ResolveRootReserved(root, base, key, policy, nil)
+}
+
+// ResolveRootReserved is ResolveRoot skipping candidate paths for which reserved returns true
+// (used when one offer delivers multiple folders whose resolved names could collide, #459).
+func ResolveRootReserved(root *os.Root, base string, key Key, policy Policy, reserved func(string) bool) (RootPlace, error) {
 	if base == "" {
 		return RootPlace{}, fmt.Errorf("store: empty root name")
 	}
+	if err := checkFolders(root, path.Dir(base)); err != nil {
+		return RootPlace{}, err
+	}
 	for count := 0; count < maxCandidates; count++ {
 		c := engine.FormatCandidateName("", base, count, "")
+		if reserved != nil && reserved(c) {
+			continue
+		}
 		fi, err := root.Lstat(filepath.FromSlash(c))
 		switch {
 		case errors.Is(err, os.ErrNotExist):

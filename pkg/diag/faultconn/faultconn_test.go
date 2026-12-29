@@ -151,7 +151,7 @@ func sendFile(t *testing.T, size int, chunk uint32) time.Duration {
 		t.Fatalf("Run: %+v, %v", results, err)
 	}
 	elapsed := time.Since(start)
-	got, err := os.ReadFile(filepath.Join(dst, "f.bin"))
+	got, err := os.ReadFile(filepath.Join(dst, "Other", "f.bin"))
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("received file differs from the source (err %v, %d of %d bytes)", err, len(got), len(data))
 	}

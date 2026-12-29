@@ -49,7 +49,7 @@ func TestCutsWithProgressDoNotEndTheTransfer(t *testing.T) {
 	if _, err := runFor(r, addr, offer, time.Minute); err != nil {
 		t.Fatalf("transfer ended by cuts that let chunks through: %v", err)
 	}
-	got, err := os.ReadFile(filepath.Join(out, "long", "long.bin"))
+	got, err := os.ReadFile(filepath.Join(out, "Folders", "long", "long.bin"))
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("file received with %d bytes (%v), want %d", len(got), err, len(data))
 	}

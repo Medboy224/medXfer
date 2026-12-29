@@ -164,5 +164,5 @@ func TestPauseStopsBothBarsOnTheSameFigure(t *testing.T) {
 
 	pair.Receiver.Request("resume", nil)
 	pair.WaitTransferDone(30 * time.Second)
-	testkit.AssertTreesEqual(t, dir, filepath.Join(out, "in"))
+	testkit.AssertTreesEqual(t, dir, filepath.Join(out, "Folders", "in"))
 }

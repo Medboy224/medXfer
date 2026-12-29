@@ -49,6 +49,9 @@ func Resolve(root *os.Root, name string, p Params, policy Policy) (Place, error)
 		if len(path.Base(c))+len(JournalSuffix) > maxNameLen {
 			return Place{}, fmt.Errorf("%w: %s", ErrNameTooLong, path.Base(c))
 		}
+		if p.Reserved != nil && p.Reserved(c) {
+			continue
+		}
 		state, err := peek(root, c, p)
 		if err != nil {
 			return Place{}, err

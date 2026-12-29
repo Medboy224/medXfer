@@ -55,13 +55,12 @@ void main() {
     expect((place.dir, place.gone), ('/mnt/data/recu', ''));
   });
 
-  test('Android: medXfer/ sorted by type by default; the chosen folder, sorted or not', () async {
+  test('Android: medXfer/ base root returned without duplicating Go category folders (#459)', () async {
     final s = AppSettings();
     final f = _folders(s, _Android(), there: {'/storage/emulated/0/Reçus'});
-    expect((await f.placeFor(_photos())).dir, '/storage/emulated/0/medXfer/Photos');
+    expect(f.sorts, isFalse);
+    expect((await f.placeFor(_photos())).dir, '/storage/emulated/0/medXfer');
     s.receiveDir = '/storage/emulated/0/Reçus';
-    expect((await f.placeFor(_photos())).dir, '/storage/emulated/0/Reçus/Photos');
-    s.sortByType = false;
     expect((await f.placeFor(_photos())).dir, '/storage/emulated/0/Reçus');
     expect(await f.current(), '/storage/emulated/0/Reçus');
   });
@@ -71,7 +70,7 @@ void main() {
     final f = _folders(s, _Android(all: false), there: {'/storage/emulated/0/Reçus'});
     expect(await f.canChoose(), isFalse);
     final place = await f.placeFor(_photos());
-    expect((place.dir, place.gone), ('/storage/emulated/0/Download/medXfer/Photos', '/storage/emulated/0/Reçus'));
+    expect((place.dir, place.gone), ('/storage/emulated/0/Download/medXfer', '/storage/emulated/0/Reçus'));
   });
 
   test('a chosen folder that is gone: the default one, and the user is told', () async {

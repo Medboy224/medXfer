@@ -35,7 +35,7 @@ func TestCheckSpaceCountsWhatIsLeft(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-v.reached; cancel() }()
 	_, _ = first.Run(ctx, p.addr, offer)
-	fi, err := os.Stat(filepath.Join(out, "f.bin"+store.PartSuffix))
+	fi, err := os.Stat(filepath.Join(out, "Other", "f.bin"+store.PartSuffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestCheckSpaceCountsWhatIsLeft(t *testing.T) {
 func TestCheckSpaceSkippedFolderNeedsNothing(t *testing.T) {
 	offer, _, _ := tree(t, []int{10, 20})
 	out := t.TempDir()
-	writeUserFile(t, filepath.Join(out, "folder", "x.txt"), "the user's")
+	writeUserFile(t, filepath.Join(out, "Folders", "folder", "x.txt"), "the user's")
 	r := NewReceiver(out, nil)
 	r.Device = newID(t)
 	r.Policy = store.PolicySkip

@@ -97,8 +97,8 @@ func TestUploadThatCannotCompleteFails(t *testing.T) {
 	if !strings.Contains(rec.text(), "upload_cancelled map[error:write_failed") {
 		t.Fatalf("the host was not told:\n%s", rec.text())
 	}
-	if got := names(t, dir); len(got) != 0 {
-		t.Fatalf("left in the folder: %v", got)
+	if got := names(t, filepath.Join(dir, "Documents")); len(got) != 0 {
+		t.Fatalf("left in Documents: %v", got)
 	}
 	if code, m := g.announce(UploadFile{"b.txt", 1}); code != http.StatusCreated {
 		t.Fatalf("the next upload: %d %v; the session stays busy", code, m)
@@ -161,10 +161,10 @@ func TestAcceptedUploadHoldsNoFileOpen(t *testing.T) {
 			t.Fatalf("file %d: %d %v", i, code, m)
 		}
 	}
-	if got := names(t, dir); len(got) != len(files) || got[0] != "f000.bin" {
+	if got := names(t, filepath.Join(dir, "Other")); len(got) != len(files) || got[0] != "f000.bin" {
 		t.Fatalf("received %d files: %v…", len(got), got[:min(3, len(got))])
 	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "f000.bin")); string(data) != "ab" {
+	if data, _ := os.ReadFile(filepath.Join(dir, "Other", "f000.bin")); string(data) != "ab" {
 		t.Fatalf("f000.bin: %q", data)
 	}
 }
