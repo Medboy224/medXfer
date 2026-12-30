@@ -2965,6 +2965,67 @@ void main() {
     expect(find.byKey(const ValueKey('file-highlighted-item-42.pdf')), findsNothing);
   });
 
+  testWidgets('#459: mixed multi-file History entry expands items and opens each in its English category folder', (tester) async {
+    const root = '/storage/emulated/0/medXfer';
+    const videosDir = '$root/Videos';
+    const docsDir = '$root/Documents';
+    final history = MemoryHistoryStore()
+      ..entries = [
+        HistoryEntry(
+          at: DateTime(2026, 12, 30, 15, 38),
+          direction: Direction.received,
+          device: 'PC',
+          files: 2,
+          bytes: 3 << 20,
+          outcome: Outcome.completed,
+          folder: root,
+          items: const [
+            HistoryItem(path: '30.flv', size: 2 << 20, folder: videosDir),
+            HistoryItem(path: 'report.pdf', size: 1 << 20, folder: docsDir),
+          ],
+        ),
+      ];
+    final (_, state) = await _app(
+      tester,
+      _Library(extraDirs: {
+        videosDir: const [FileEntry(name: '30.flv', path: '$videosDir/30.flv', dir: false, size: 2 << 20)],
+        docsDir: const [FileEntry(name: 'report.pdf', path: '$docsDir/report.pdf', dir: false, size: 1 << 20)],
+      }),
+      history: history,
+    );
+
+    await tester.tap(find.text('Historique'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('30.flv'), findsOneWidget);
+    expect(find.textContaining('medXfer › Videos, Documents'), findsOneWidget);
+
+    // Tap the multi-file entry to expand its individual files.
+    await tester.tap(find.byKey(const ValueKey('history-0')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('history-0-item-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('history-0-item-1')), findsOneWidget);
+
+    // Tap report.pdf -> jumps directly to medXfer/Documents and highlights report.pdf.
+    await tester.tap(find.byKey(const ValueKey('history-0-item-1')));
+    await tester.pumpAndSettle();
+    expect(state.explorer.dir, docsDir);
+    expect(find.byKey(const ValueKey('file-highlighted-report.pdf')), findsOneWidget);
+
+    // Back to History -> tap 30.flv -> jumps directly to medXfer/Videos and highlights 30.flv.
+    await tester.ensureVisible(find.text('Historique'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Historique'));
+    await tester.pumpAndSettle();
+    if (find.byKey(const ValueKey('history-0-item-0')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const ValueKey('history-0')));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byKey(const ValueKey('history-0-item-0')));
+    await tester.pumpAndSettle();
+    expect(state.explorer.dir, videosDir);
+    expect(find.byKey(const ValueKey('file-highlighted-30.flv')), findsOneWidget);
+  });
+
   testWidgets('#460: History falls back to external folderOpener without all-files access, and revealInFiles walks up missing dirs', (tester) async {
     const dir = '/storage/emulated/0/Download/medXfer';
     final history = MemoryHistoryStore()

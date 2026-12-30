@@ -405,15 +405,44 @@ void main() {
     expect(core.calls, isEmpty);
   });
 
-  test("files without a common folder: the core's name, without its English count", () {
-    final (_, t, _) = _model();
+  test('#459: flat multi-file transfer strips legacy timestamped root and records per-item category folders', () async {
+    final (core, t, store) = _model();
+    core.on('respond_offer', (_) => const FakeAnswer());
+    t.take(CoreEvent('incoming_offer', data: {
+      'device_name': 'PC',
+      'file_name': 'medXfer 2026-12-30 15h37 (2 files)',
+      'file_size': 300,
+      'total_files': 2,
+      'enough_space': true,
+      'items': [_q(0, '30.flv', 200, 'pending'), _q(1, 'report.pdf', 100, 'pending')],
+    }));
+    expect(t.offer!.name, '');
+    await t.accept();
+    t.take(CoreEvent('transfer_complete', data: {
+      'items': [_q(0, '30.flv', 200, 'completed'), _q(1, 'report.pdf', 100, 'completed')],
+    }));
+    await _settle();
+    final h = store.entries.single;
+    expect(h.name, '');
+    expect(h.folder, '/home/a/medXfer');
+    expect([for (final it in h.items) (it.path, it.folder, it.completed)], [
+      ('30.flv', '/home/a/medXfer/Videos', true),
+      ('report.pdf', '/home/a/medXfer/Documents', true),
+    ]);
+    // Roundtrip through JSON keeps every item and its category folder.
+    final roundtrip = HistoryEntry.fromJson(h.toJson());
+    expect([for (final it in roundtrip.items) (it.path, it.folder, it.size)], [
+      ('30.flv', '/home/a/medXfer/Videos', 200),
+      ('report.pdf', '/home/a/medXfer/Documents', 100),
+    ]);
+
     t.take(CoreEvent('batch_offered', data: {
-      'summary': 'medXfer 2026-10-20 10h56 (2 files)',
+      'summary': 'Export (2 files)',
       'total_files': 2,
       'total_bytes': 2,
       'items': [_q(0, 'essai1.bin', 1, 'pending'), _q(1, 'essai2.bin', 1, 'pending')],
     }));
-    expect(t.active!.name, 'medXfer 2026-10-20 10h56');
+    expect(t.active!.name, 'Export');
   });
 
   test('the session lost, the core silent: the last speed is dropped, the screen says it waits', () async {
