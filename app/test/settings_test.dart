@@ -10,6 +10,7 @@ import 'package:medxfer/app.dart';
 import 'package:medxfer/app_state.dart';
 import 'package:medxfer/core/core.dart';
 import 'package:medxfer/core/fake_core.dart';
+import 'package:medxfer/features/settings/licenses_screen.dart';
 import 'package:medxfer/platform/file_picker.dart';
 import 'package:medxfer/platform/folders.dart';
 import 'package:medxfer/settings.dart';
@@ -159,7 +160,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('about-licenses')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byType(LicensePage), findsOneWidget);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(LicensesScreen), findsOneWidget);
+    expect(find.text('Powered by Flutter'), findsNothing);
+    expect(find.text('Propulsé par Go et Flutter'), findsOneWidget);
+    expect(find.byKey(const Key('licenses-tech-go')), findsOneWidget);
+    expect(find.byKey(const Key('licenses-tech-flutter')), findsOneWidget);
+    expect(find.byKey(const ValueKey('license-pkg-medXfer')), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('license-pkg-Go standard library')), 200);
+    await tester.tap(find.byKey(const ValueKey('license-pkg-Go standard library')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('The Go Authors'), findsOneWidget);
   });
 }

@@ -676,5 +676,12 @@
   "aboutCryptoWarningTitle": "Cryptography pending external review (G4)",
   "aboutCryptoWarningBody": "Beta release — unaudited cryptography. PIN and Bluetooth pairing use CPace (draft-irtf-cfrg-cpace-21), verified against the draft test vectors. For the strongest pairing security, use the QR code.",
   "aboutLicenses": "Open-source licenses",
-  "aboutLicensesHint": "Free and open-source components bundled in medXfer (Apache 2.0, BSD, MIT, LGPL v3, OFL)"
+  "aboutLicensesHint": "Free and open-source components bundled in medXfer (Apache 2.0, BSD, MIT, LGPL v3, OFL)",
+  "aboutPoweredBy": "Powered by Go & Flutter",
+  "aboutTechGo": "Go · encrypted transfer core",
+  "aboutTechFlutter": "Flutter · cross-platform UI",
+  "licensesComponents": "Open-source components ({count})",
+  "@licensesComponents": {"placeholders": {"count": {"type": "int"}}},
+  "licenseCount": "{count, plural, =1{1 license} other{{count} licenses}}",
+  "@licenseCount": {"placeholders": {"count": {"type": "int"}}}
 }

@@ -12,6 +12,7 @@ import '../../app_state.dart';
 import '../../l10n/app_localizations.dart';
 import '../../theme.dart';
 import 'folder_picker.dart';
+import 'licenses_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -391,12 +392,7 @@ class _AboutSection extends StatelessWidget {
                 title: Text(l.aboutLicenses, style: const TextStyle(fontWeight: FontWeight.w700)),
                 subtitle: Text(l.aboutLicensesHint),
                 trailing: Icon(Icons.chevron_right_rounded, color: c.muted),
-                onTap: () => showLicensePage(
-                  context: context,
-                  applicationName: l.appTitle,
-                  applicationVersion: appVersionLabel,
-                  applicationLegalese: appLegalese,
-                ),
+                onTap: () => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const LicensesScreen()))),
               ),
             ],
           ),
