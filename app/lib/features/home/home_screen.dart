@@ -137,15 +137,19 @@ class HomeScreen extends StatelessWidget {
       children: [
         const SizedBox(width: 10),
         Expanded(
-          child: Text(l.noDeviceConnected, style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13)),
-        ),
-        Flexible(
-          child: FilledButton.icon(
-            key: const Key('connect'),
-            onPressed: () => _open(context, const ConnectScreen()),
-            icon: const Icon(Icons.link_rounded),
-            label: Text(l.connect, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: Text(
+            l.noDeviceConnected,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: c.muted, fontWeight: FontWeight.w600, fontSize: 13),
           ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton.icon(
+          key: const Key('connect'),
+          onPressed: () => _open(context, const ConnectScreen()),
+          icon: const Icon(Icons.link_rounded),
+          label: Text(l.connect, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
       ],
     );
