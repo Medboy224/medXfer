@@ -29,8 +29,9 @@ android {
     }
 
     defaultConfig {
-        // Provisional (decision J3 of the J6b plan): replaced by the final name before any release.
-        applicationId = "dev.medxfer.app"
+        // Final Exansial package ID (#462, closing provisional decision J3 of J6b); namespace stays
+        // dev.medxfer.app so Kotlin packages and MethodChannels remain untouched.
+        applicationId = "com.exansial.medxfer"
         // Android 11: received files go straight to shared storage by path (STO-15, decision J2).
         minSdk = 30
         targetSdk = flutter.targetSdkVersion

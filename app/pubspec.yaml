@@ -1,7 +1,7 @@
 name: medxfer
 description: "medXfer: local, encrypted file transfer."
 publish_to: 'none'
-version: 0.1.0+1
+version: 0.9.0+10
 
 environment:
   sdk: ^3.13.5
@@ -39,6 +39,8 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   generate: true
+  assets:
+    - assets/fonts/OFL.txt
   fonts:
     # Archivo, SIL Open Font License 1.1 (assets/fonts/OFL.txt): the type of V4 (plan J8, WP-8.1).
     # Variable font, subset to Latin, axes limited to weight 300-900 and width 100-125

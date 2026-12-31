@@ -136,7 +136,7 @@ rm -r "$COORD/a57.lock"
 |---|---|
 | Termux, arm64 | `GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o xfer ./cmd/xfer` |
 | TECNO, 32 bits | `GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o xfer ./cmd/xfer`. `android/arm` exige cgo ; le binaire Linux statique se lance par adb dans `/data/local/tmp`, avec `HOME` et `MEDXFER_CONFIG_DIR` posés. |
-| L'application | `scripts/build-lib.ps1 -Targets android-arm64` (ou `android-arm` pour le TECNO), `scripts/stage-app-native.ps1`, puis `flutter build apk --debug` ou `--profile` (mesures d'images). Installer avec `adb install -r -d` : un numéro de version plus haut est souvent déjà installé. Le paquet de debug est `dev.medxfer.app.debug`. |
+| L'application | `scripts/build-lib.ps1 -Targets android-arm64` (ou `android-arm` pour le TECNO), `scripts/stage-app-native.ps1`, puis `flutter build apk --debug` ou `--profile` (mesures d'images). Installer avec `adb install -r -d` : un numéro de version plus haut est souvent déjà installé. Le paquet de debug est `com.exansial.medxfer.debug`. |
 
 **Les pièges connus :**
 - **Git Bash :** il réécrit les chemins Android (`/data/local/tmp` devient `C:/Program Files/Git/data/…`). Préfixer `MSYS_NO_PATHCONV=1` à la commande adb.
@@ -150,7 +150,7 @@ rm -r "$COORD/a57.lock"
 
 - **Avant et après, sur les mêmes appareils :** `main`, puis la branche, dans les mêmes conditions. Les sorties brutes vont dans `bench-results/`, avec une section du README.
 - **Une instrumentation temporaire** (une ligne qui affiche les étapes, par exemple) se construit depuis une copie, ne se commite jamais, et se signale dans le résultat.
-- **Gestes par adb** (`input tap`, `input swipe`) : seulement quand `dev.medxfer.app.debug` est au premier plan (`dumpsys window | grep mCurrentFocus`). Jamais de « retour » à l'aveugle.
+- **Gestes par adb** (`input tap`, `input swipe`) : seulement quand `com.exansial.medxfer.debug` est au premier plan (`dumpsys window | grep mCurrentFocus`). Jamais de « retour » à l'aveugle.
 - **Le contenu des téléphones** (photos, fichiers) peut être regardé pour vérifier un essai. Il ne sort jamais : ni Internet, ni service externe, ni autre appareil que ceux de l'essai.
 - **Ranger à la fin de chaque essai :**
   - les dossiers d'essai sur les téléphones (`~/…` dans Termux, `/data/local/tmp/…`) ;

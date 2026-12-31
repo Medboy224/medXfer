@@ -17,6 +17,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $pkg = Join-Path $root "cmd\libmedxfer"
+$version = ((Select-String -Path (Join-Path $root "app\pubspec.yaml") -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value)
 
 if (-not $Ndk) {
     $ndkRoot = Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk"
@@ -31,7 +32,7 @@ function Build-Lib([string]$target, [string]$goos, [string]$goarch, [string]$cc,
     $env:CGO_ENABLED = "1"; $env:GOOS = $goos; $env:GOARCH = $goarch; $env:CC = $cc
     $t = Get-Date
     # -s -w: no symbol table (size, G2A-11); -trimpath: no local paths in the library.
-    go build -trimpath -tags libmedxfer -buildmode=c-shared -ldflags="-s -w" -o $out $pkg
+    go build -trimpath -tags libmedxfer -buildmode=c-shared -ldflags="-s -w -X github.com/Medboy224/medXfer/pkg/diag.AppVersion=$version" -o $out $pkg
     if ($LASTEXITCODE -ne 0) { throw "go build failed for $target" }
     $mb = (Get-Item $out).Length / 1MB
     "{0,-16} {1,8:N1} Mo  {2,5:N1} s  {3}" -f $target, $mb, ((Get-Date) - $t).TotalSeconds, $out

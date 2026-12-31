@@ -1,50 +1,87 @@
-# Builds medXfer's Android packages (WP-B.6 of the J6b plan): an APK for arm64 phones and one for
-# 32-bit ones (android-arm), signed
-# with the development key of scripts\android-dev-key.ps1. An APK signed with the debug key is
-# refused: Android would not accept the next one, signed otherwise, as its update.
-# Usage (PowerShell, from the repository root): scripts\package-android.ps1 [-OutDir dir]
-# Prerequisites: those of scripts\build-lib.ps1 (Go, the NDK), Flutter, the Android SDK.
+# Builds medXfer's signed Android packages (#462, WP-8.3/WP-8.8): a universal APK (arm64 + 32-bit
+# for WhatsApp / Web Share self-sharing), per-ABI split APKs with Play-compatible versionCode
+# (-Pforce-version-code-ignoring-abi=true), and optionally the Play Store .aab (-Bundle).
+# Refuses any APK signed with the Android debug key or whose versionCode differs from pubspec.yaml.
+# Usage (PowerShell, from the repository root):
+#   scripts\package-android.ps1 [-OutDir dir] [-Bundle]
 param(
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [switch]$Bundle
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 if (-not $OutDir) { $OutDir = Join-Path $root "dist" }
-$version = ((Select-String -Path (Join-Path $root "app\pubspec.yaml") -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value)
+$verMatch = (Select-String -Path (Join-Path $root "app\pubspec.yaml") -Pattern '^version:\s*([^+\s]+)\+(\d+)').Matches[0]
+$version = $verMatch.Groups[1].Value
+$buildNumber = $verMatch.Groups[2].Value
 
 if (-not (Test-Path (Join-Path $root "app\android\key.properties"))) {
-    throw "no app\android\key.properties: create the development key first (scripts\android-dev-key.ps1)"
+    throw "no app\android\key.properties: configure the release keystore first (docs\publication-android.md)"
 }
 
-& (Join-Path $root "scripts\build-lib.ps1") -Targets android-arm64, android-arm
+& (Join-Path $root "scripts\build-lib.ps1") -Targets android-arm64
+& (Join-Path $root "scripts\build-lib.ps1") -Targets android-arm
 & (Join-Path $root "scripts\stage-app-native.ps1")
 
-# One APK per architecture (UI-5: under 25 MB each): arm64, and the 32-bit phones (android-arm,
-# decision of 29 October 2026, J6c).
+function Stop-Gradle {
+    Push-Location (Join-Path $root "app\android")
+    try { & .\gradlew.bat --stop | Out-Null } finally { Pop-Location }
+}
+
 Push-Location (Join-Path $root "app")
 try {
     # The Dart packages of pubspec.lock, and no other version (lot C of the audit, H-21).
     flutter pub get --enforce-lockfile
     if ($LASTEXITCODE -ne 0) { throw "flutter pub get --enforce-lockfile failed: pubspec.lock does not match" }
-    flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm
-    if ($LASTEXITCODE -ne 0) { throw "flutter build apk failed" }
+    # Universal APK (arm64-v8a + armeabi-v7a): installs on both 64-bit and 32-bit phones (#462).
+    flutter build apk --release --target-platform android-arm64,android-arm
+    if ($LASTEXITCODE -ne 0) { throw "flutter build universal apk failed" }
+    Stop-Gradle
+    # Split APKs with the exact pubspec versionCode (no +1000/+2000 ABI offset, #462) so a later
+    # Google Play .aab update installs cleanly over GitHub/WhatsApp APKs.
+    flutter build apk --release --split-per-abi --target-platform android-arm64,android-arm "-Pforce-version-code-ignoring-abi=true"
+    if ($LASTEXITCODE -ne 0) { throw "flutter build split apks failed" }
+    Stop-Gradle
+    if ($Bundle) {
+        flutter build appbundle --release --target-platform android-arm64,android-arm
+        if ($LASTEXITCODE -ne 0) { throw "flutter build appbundle failed" }
+        Stop-Gradle
+    }
 } finally { Pop-Location }
 
 $sdk = Join-Path $env:LOCALAPPDATA "Android\Sdk"
 $tools = Get-ChildItem (Join-Path $sdk "build-tools") -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 $apksigner = Join-Path $tools.FullName "apksigner.bat"
+$aapt2 = Join-Path $tools.FullName "aapt2.exe"
 New-Item -ItemType Directory -Force $OutDir | Out-Null
-foreach ($a in @(@{ Abi = "arm64-v8a"; Name = "arm64" }, @{ Abi = "armeabi-v7a"; Name = "arm" })) {
-    $apk = Join-Path $root "app\build\app\outputs\flutter-apk\app-$($a.Abi)-release.apk"
-    # The signature: verified, and not the debug key's.
-    $certs = & $apksigner verify --print-certs $apk
-    if ($LASTEXITCODE -ne 0) { throw "the $($a.Abi) APK's signature does not verify" }
-    if ($certs -match "CN=Android Debug") { throw "the $($a.Abi) APK is signed with the debug key" }
 
-    $out = Join-Path $OutDir "medxfer-$version-android-$($a.Name).apk"
+$artifacts = @(
+    @{ Src = "app-release.apk"; Out = "medxfer-$version-android-universal.apk" },
+    @{ Src = "app-arm64-v8a-release.apk"; Out = "medxfer-$version-android-arm64.apk" },
+    @{ Src = "app-armeabi-v7a-release.apk"; Out = "medxfer-$version-android-arm.apk" }
+)
+foreach ($a in $artifacts) {
+    $apk = Join-Path $root "app\build\app\outputs\flutter-apk\$($a.Src)"
+    $certs = & $apksigner verify --print-certs $apk
+    if ($LASTEXITCODE -ne 0) { throw "$($a.Src) signature does not verify" }
+    if ($certs -match "CN=Android Debug") { throw "$($a.Src) is signed with the debug key" }
+    if (Test-Path $aapt2) {
+        $badge = (& $aapt2 dump badging $apk | Select-String "^package:") -join ""
+        if ($badge -notmatch "name='com\.exansial\.medxfer'") { throw "$($a.Src) unexpected package: $badge" }
+        if ($badge -notmatch "versionCode='$buildNumber'") { throw "$($a.Src) versionCode mismatch (want $buildNumber): $badge" }
+    }
+    $out = Join-Path $OutDir $a.Out
     Copy-Item -Force $apk $out
     $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLower()
     "{0}  {1:N1} Mo" -f $out, ((Get-Item $out).Length / 1MB)
+    "SHA-256 $hash"
+}
+if ($Bundle) {
+    $aab = Join-Path $root "app\build\app\outputs\bundle\release\app-release.aab"
+    $outAab = Join-Path $OutDir "medxfer-$version-android.aab"
+    Copy-Item -Force $aab $outAab
+    $hash = (Get-FileHash -Algorithm SHA256 $outAab).Hash.ToLower()
+    "{0}  {1:N1} Mo" -f $outAab, ((Get-Item $outAab).Length / 1MB)
     "SHA-256 $hash"
 }
 $certs | Select-String "Signer #1 certificate (DN|SHA-256)"

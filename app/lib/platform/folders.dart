@@ -17,9 +17,9 @@ abstract interface class Folders {
   Future<String> downloadDir();
 }
 
-/// The app's identifier (decision J3 of the J6b plan, provisional): its data folder's name on
-/// the desktop.
-const appId = 'dev.medxfer.app';
+/// The app's identifier (#462, closing provisional decision J3 of J6b): its data folder's name
+/// on the desktop.
+const appId = 'com.exansial.medxfer';
 
 /// The channel of the app's Kotlin (android/app/src/main/kotlin/dev/medxfer/app).
 const platformChannel = MethodChannel('dev.medxfer.app/platform');
