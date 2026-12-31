@@ -30,6 +30,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  CleanupStaleWifiProfiles();
   hotspot_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "dev.medxfer.app/hotspot",
       &flutter::StandardMethodCodec::GetInstance());
@@ -328,6 +329,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->engine()->ReloadSystemFonts();
       }
       break;
+    case WM_ENDSESSION:
+      if (wparam) {
+        hotspot_.Stop();
+        wifi_join_.Leave();
+      }
+      return 0;
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
