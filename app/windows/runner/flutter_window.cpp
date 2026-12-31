@@ -238,6 +238,9 @@ bool FlutterWindow::OnCreate() {
       } else {
         ble_->TurnOn(answer);
       }
+    } else if (m == "openSettings") {
+      ble_->OpenSettings();
+      reply->Success();
     } else if (m == "permission" || m == "granted") {
       reply->Success(flutter::EncodableValue(true));  // a desktop program asks none
     } else if (m == "start") {

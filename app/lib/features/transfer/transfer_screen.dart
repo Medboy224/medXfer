@@ -10,6 +10,8 @@ import 'package:intl/intl.dart';
 
 import '../../app.dart';
 import '../../l10n/app_localizations.dart';
+import '../../platform/ble.dart';
+import '../../platform/hotspot.dart';
 import '../../theme.dart';
 import '../../transfer/history.dart';
 import '../../transfer/transfers.dart';
@@ -49,6 +51,7 @@ class TransferScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 _Header(transfer: a),
+                _Bluetooth24Hint(transfer: a),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
                   child: Text(l.filesDoneLine(a.items.length, a.count(ItemStatus.completed)), style: titleStyle(15)),
@@ -221,6 +224,140 @@ class _Header extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Discreet hint when Bluetooth is on during a 2.4 GHz transfer, with a shortcut to Bluetooth
+/// settings (#342). Automatically hides as soon as Bluetooth turns off or the transfer ends.
+class _Bluetooth24Hint extends StatefulWidget {
+  const _Bluetooth24Hint({required this.transfer});
+
+  final ActiveTransfer transfer;
+
+  @override
+  State<_Bluetooth24Hint> createState() => _Bluetooth24HintState();
+}
+
+class _Bluetooth24HintState extends State<_Bluetooth24Hint> {
+  static const _slowUnknownBandMBps = 4.0;
+
+  bool _btOn = false;
+  bool _dismissed = false;
+  WifiBand? _lanBand;
+  Ble? _ble;
+  StreamSubscription<BleEvent>? _sub;
+  late final AppLifecycleListener _life = AppLifecycleListener(onResume: () => unawaited(_refresh()));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ble = AppScope.of(context, listen: false).state.ble;
+    if (!identical(ble, _ble)) {
+      unawaited(_sub?.cancel());
+      _ble = ble;
+      if (ble.supported) {
+        _sub = ble.events.listen((e) {
+          if (e is BleRadioState && mounted && e.enabled != _btOn) {
+            setState(() => _btOn = e.enabled);
+          }
+        });
+        unawaited(_refresh());
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _Bluetooth24Hint oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.transfer.started != oldWidget.transfer.started) {
+      _dismissed = false;
+      unawaited(_refresh());
+    }
+  }
+
+  Future<void> _refresh() async {
+    final ble = _ble;
+    if (ble == null || !ble.supported || !mounted) return;
+    final state = AppScope.of(context, listen: false).state;
+    final on = await ble.enabled().catchError((Object _) => false);
+    WifiBand? lanBand = _lanBand;
+    if (state.connection.transferBand == null) {
+      final mhz = await state.connection.hotspot.otherWifi().catchError((Object _) => 0);
+      lanBand = WifiBand.of(mhz);
+    }
+    if (!mounted) return;
+    if (on != _btOn || lanBand != _lanBand) {
+      setState(() {
+        _btOn = on;
+        _lanBand = lanBand;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    unawaited(_sub?.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.transfer;
+    if (!_btOn || _dismissed || a.stage != Stage.running || a.paused) return const SizedBox.shrink();
+    final state = AppScope.of(context).state;
+    return ListenableBuilder(
+      listenable: state.connection,
+      builder: (context, _) {
+        final band = state.connection.transferBand ?? _lanBand;
+        if (band == WifiBand.ghz5 || band == WifiBand.ghz6) return const SizedBox.shrink();
+        final slowUnknown = band == null && a.speedSeen && a.speedMBps > 0 && a.speedMBps < _slowUnknownBandMBps;
+        if (band != WifiBand.ghz24 && !slowUnknown) return const SizedBox.shrink();
+        final l = AppLocalizations.of(context);
+        final c = context.colors;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Container(
+            key: const Key('bt-24-hint'),
+            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+            decoration: BoxDecoration(
+              color: c.soft,
+              borderRadius: BorderRadius.circular(controlRadius),
+              border: Border.all(color: c.border),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.bluetooth_rounded, size: 18, color: c.warn),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l.transferBluetooth24Hint,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: c.text),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('bt-24-settings'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size(0, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => unawaited(state.ble.openSettings()),
+                  child: Text(l.pathBluetooth),
+                ),
+                IconButton(
+                  key: const Key('bt-24-dismiss'),
+                  tooltip: l.close,
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.close_rounded, size: 18, color: c.muted),
+                  onPressed: () => setState(() => _dismissed = true),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

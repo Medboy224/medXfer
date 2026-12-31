@@ -683,5 +683,6 @@
   "licensesComponents": "Open-source components ({count})",
   "@licensesComponents": {"placeholders": {"count": {"type": "int"}}},
   "licenseCount": "{count, plural, =1{1 license} other{{count} licenses}}",
-  "@licenseCount": {"placeholders": {"count": {"type": "int"}}}
+  "@licenseCount": {"placeholders": {"count": {"type": "int"}}},
+  "transferBluetooth24Hint": "Bluetooth can slow down a 2.4 GHz transfer."
 }

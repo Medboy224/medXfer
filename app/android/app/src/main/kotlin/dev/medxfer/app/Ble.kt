@@ -284,6 +284,9 @@ class Ble(context: Context, private val emit: (String, Map<String, Any?>) -> Uni
             val device = clientsOf[conn] ?: continue
             for ((requestId, offset) in list) safeSendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
         }
+        for (device in clientsOf.values.toList()) {
+            runCatching { server?.cancelConnection(device) }
+        }
         writes.clear()
         replies.clear()
         parked.clear()

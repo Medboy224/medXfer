@@ -83,6 +83,9 @@ abstract interface class Ble {
   /// Asks the user to turn Bluetooth on: an app may not on its own. Whether it is on afterwards.
   Future<bool> turnOn();
 
+  /// Opens the system's Bluetooth settings (e.g. to turn Bluetooth off during a 2.4 GHz transfer, #342).
+  Future<void> openSettings();
+
   /// Advertises the service and answers ([advertise]), scans ([scan]): while the app is open and
   /// the user looks for or waits for a device (D3, DISC-05). The code of a PlatformException
   /// says why not: bluetooth_off, unsupported…
@@ -144,6 +147,9 @@ class ChannelBle implements Ble {
   Future<bool> turnOn() async => await channel.invokeMethod<bool>('turnOn') ?? false;
 
   @override
+  Future<void> openSettings() => channel.invokeMethod<void>('openSettings');
+
+  @override
   Future<void> start({bool advertise = true, bool scan = true}) => channel.invokeMethod<void>('start', {'advertise': advertise, 'scan': scan});
 
   @override
@@ -190,6 +196,9 @@ class NoBle implements Ble {
 
   @override
   Future<bool> turnOn() async => false;
+
+  @override
+  Future<void> openSettings() async {}
 
   @override
   Future<void> start({bool advertise = true, bool scan = true}) => throw PlatformException(code: 'unsupported');
