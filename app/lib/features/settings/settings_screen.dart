@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../about/about.dart';
 import '../../app.dart';
 import '../../app_state.dart';
 import '../../l10n/app_localizations.dart';
@@ -98,6 +99,7 @@ class SettingsScreen extends StatelessWidget {
                 subtitle: Text(l.devModeHint),
               ),
             ),
+            const _AboutSection(),
           ],
         ),
       ),
@@ -344,6 +346,61 @@ class _RenameDialogState extends State<_RenameDialog> {
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l.cancel)),
         FilledButton(key: const Key('device-name-save'), onPressed: empty ? null : () => Navigator.of(context).pop(_field.text), child: Text(l.save)),
+      ],
+    );
+  }
+}
+
+/// Version, pre-audit G4 cryptography notice (bible §16, D7), and open-source licenses (#462, WP-8.8).
+class _AboutSection extends StatelessWidget {
+  const _AboutSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 8), child: Text(l.aboutSection, style: titleStyle(15))),
+        _Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                key: const Key('about-version'),
+                title: Text(l.aboutVersion, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text(appVersionLabel),
+                trailing: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: c.section, borderRadius: BorderRadius.circular(999)),
+                  child: Text(l.aboutBetaBadge, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: c.accent)),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const Key('about-crypto-warning'),
+                leading: Icon(Icons.verified_user_outlined, color: c.accent),
+                title: Text(l.aboutCryptoWarningTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(l.aboutCryptoWarningBody),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const Key('about-licenses'),
+                leading: Icon(Icons.article_outlined, color: c.muted),
+                title: Text(l.aboutLicenses, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(l.aboutLicensesHint),
+                trailing: Icon(Icons.chevron_right_rounded, color: c.muted),
+                onTap: () => showLicensePage(
+                  context: context,
+                  applicationName: l.appTitle,
+                  applicationVersion: appVersionLabel,
+                  applicationLegalese: appLegalese,
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

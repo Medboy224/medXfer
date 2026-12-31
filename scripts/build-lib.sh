@@ -8,13 +8,15 @@
 set -euo pipefail
 export LC_NUMERIC=C # awk needs "." as decimal separator
 root=$(cd "$(dirname "$0")/.." && pwd)
+version=$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' "$root/app/pubspec.yaml")
 os=$(go env GOOS)
 arch=$(go env GOARCH)
 out="$root/build/lib/$os-$arch"
 mkdir -p "$out"
 start=$(date +%s.%N)
 # -s -w: no symbol table (size, G2A-11); -trimpath: no local paths in the library.
-CGO_ENABLED=1 go build -trimpath -tags libmedxfer -buildmode=c-shared -ldflags="-s -w" \
+CGO_ENABLED=1 go build -trimpath -tags libmedxfer -buildmode=c-shared \
+  -ldflags="-s -w -X github.com/Medboy224/medXfer/pkg/diag.AppVersion=$version" \
   -o "$out/libmedxfer.so" "$root/cmd/libmedxfer"
 size=$(stat -c %s "$out/libmedxfer.so")
 awk -v arch="$os/$arch" -v size="$size" -v t0="$start" -v t1="$(date +%s.%N)" -v file="$out/libmedxfer.so" \

@@ -2,8 +2,10 @@
 // desktop), then back to the default one.
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medxfer/about/about.dart';
 import 'package:medxfer/app.dart';
 import 'package:medxfer/app_state.dart';
 import 'package:medxfer/core/core.dart';
@@ -74,6 +76,8 @@ void main() {
     await tester.tap(find.byKey(const Key('receive-reset')));
     await tester.pumpAndSettle();
     expect(settings.receiveDir, '');
+    await tester.drag(find.byType(ListView), const Offset(0, 300));
+    await tester.pumpAndSettle();
     expect(find.text('Par défaut : /home/awa/Downloads/medXfer'), findsOneWidget);
   });
 
@@ -115,5 +119,47 @@ void main() {
     final again = AppState(core: next, folders: _Folders(), history: MemoryHistoryStore(), settings: settings);
     await again.start();
     expect(next.config!.deviceName, 'Téléphone de Awa');
+  });
+
+  testWidgets('#462 / WP-8.8: About section shows 0.9.0-beta, G4 crypto notice, and opens open-source licenses', (tester) async {
+    registerThirdPartyLicenses();
+    final settings = AppSettings(store: MemorySettingsStore());
+    final core = FakeCore()..on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'PC'})]));
+    final state = AppState(core: core, folders: _Folders(), history: MemoryHistoryStore(), settings: settings);
+    tester.platformDispatcher.localesTestValue = [const Locale('fr')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.pumpWidget(MedxferApp(state: state, settings: settings));
+    await state.start();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('home-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Réglages'));
+    await tester.pumpAndSettle();
+
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('about-version')), findsOneWidget);
+    expect(find.text(appVersionLabel), findsOneWidget);
+    expect(find.byKey(const Key('about-crypto-warning')), findsOneWidget);
+    expect(find.textContaining('CPace'), findsOneWidget);
+
+    // Verify all non-Dart shipped open-source components are registered in LicenseRegistry.
+    final packages = <String>{};
+    await tester.runAsync(() async {
+      await for (final entry in LicenseRegistry.licenses) {
+        packages.addAll(entry.packages);
+      }
+    });
+    for (final pkg in ['medXfer', 'Go standard library', 'AndroidX CameraX', 'zxing-cpp (io.github.zxing-cpp:android)', 'Archivo (Font Software)']) {
+      expect(packages, contains(pkg));
+    }
+
+    await tester.ensureVisible(find.byKey(const Key('about-licenses')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('about-licenses')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(LicensePage), findsOneWidget);
   });
 }

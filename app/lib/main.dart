@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'about/about.dart';
 import 'app.dart';
 import 'app_state.dart';
 import 'core/ffi_core.dart';
@@ -30,6 +31,7 @@ import 'settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerThirdPartyLicenses();
   if (sizeOf<IntPtr>() == 8) {
     PaintingBinding.instance.imageCache
       ..maximumSize = 2000

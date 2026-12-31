@@ -90,7 +90,8 @@ Demandés le 17 novembre : vérifier ce qu'on envoie, et ouvrir ce qu'on reçoit
 
 ### WP-8.3 — La bêta Android et le test fermé · M
 
-- **Clé de publication** : créée par l'utilisateur et gardée par lui, jamais dans le dépôt ; Google Play garde la clé de signature de l'application (signature par Play).
+- **Identifiant définitif et compatibilité Play Store (`#462`)** : `applicationId = "com.exansial.medxfer"` (clôture de la décision provisoire J3), `version: 0.9.0+10`, flag `-Pforce-version-code-ignoring-abi=true` dans `scripts/package-android.ps1` (APK universel + split APK + `.aab`), écran À propos / licences libres / avertissement G4, et procédure `pepk.jar` documentée dans `docs/publication-android.md`.
+- **Clé de publication** : créée par l'utilisateur et gardée par lui, jamais dans le dépôt ; importée dans Google Play App Signing (`pepk.jar`) avant le premier `.aab`.
 - Un bundle `.aab`, la version 0.9.0 (D7), le nom « medXfer (bêta) » et l'avertissement sur la revue de la cryptographie BLE.
 - La fiche du Play Store : description, captures des écrans « Version 4 », politique de confidentialité (courte : medXfer n'envoie rien hors du réseau local), questionnaire sur la sécurité des données.
 - **Test fermé** : au moins 12 testeurs (le groupe WhatsApp), inscrits sans interruption pendant 14 jours, comme Google l'impose aux comptes personnels récents. Les mises à jour des lots suivants leur arrivent par le même canal.

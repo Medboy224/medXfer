@@ -2,6 +2,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+File _repoFile(String relativePath) {
+  final fromApp = File('../$relativePath');
+  if (fromApp.existsSync()) return fromApp;
+  return File(relativePath);
+}
+
 File _androidMainFile(String relativePath) {
   final inApp = File('android/app/src/main/$relativePath');
   if (inApp.existsSync()) return inApp;
@@ -57,5 +63,28 @@ void main() {
       );
       expect(declared, isTrue, reason: 'Missing $name with android:maxSdkVersion="32"');
     }
+  });
+
+  test('#462: final Exansial applicationId, 0.9.0+10 version, and Play-compatible split versionCode flag', () {
+    final gradle = _repoFile('app/android/app/build.gradle.kts').readAsStringSync();
+    expect(gradle, contains('applicationId = "com.exansial.medxfer"'));
+    expect(gradle, contains('namespace = "dev.medxfer.app"'));
+
+    final pubspec = _repoFile('app/pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains(RegExp(r'^version:\s*0\.9\.0\+10\b', multiLine: true)));
+
+    final about = _repoFile('app/lib/about/about.dart').readAsStringSync();
+    expect(about, contains("const appVersion = '0.9.0';"));
+
+    final folders = _repoFile('app/lib/platform/folders.dart').readAsStringSync();
+    expect(folders, contains("const appId = 'com.exansial.medxfer';"));
+    expect(folders, contains("MethodChannel('dev.medxfer.app/platform')"));
+
+    final linuxCmake = _repoFile('app/linux/CMakeLists.txt').readAsStringSync();
+    expect(linuxCmake, contains('set(APPLICATION_ID "com.exansial.medxfer")'));
+
+    final pkgScript = _repoFile('scripts/package-android.ps1').readAsStringSync();
+    expect(pkgScript, contains('-Pforce-version-code-ignoring-abi=true'));
+    expect(pkgScript, contains('android-universal.apk'));
   });
 }

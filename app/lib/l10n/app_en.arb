@@ -669,5 +669,12 @@
   "keyVolume": "volume",
   "keyFullScreen": "full screen",
   "cannotShowImage": "This picture can't be shown here",
-  "needsLibmpv": "To play videos and music, install your system's libmpv library: “sudo apt install libmpv2” (libmpv1 on Ubuntu 22.04 and Zorin 17), then restart medXfer."
+  "needsLibmpv": "To play videos and music, install your system's libmpv library: “sudo apt install libmpv2” (libmpv1 on Ubuntu 22.04 and Zorin 17), then restart medXfer.",
+  "aboutSection": "About",
+  "aboutVersion": "Version",
+  "aboutBetaBadge": "Beta",
+  "aboutCryptoWarningTitle": "Cryptography pending external review (G4)",
+  "aboutCryptoWarningBody": "Beta release — unaudited cryptography. PIN and Bluetooth pairing use CPace (draft-irtf-cfrg-cpace-21), verified against the draft test vectors. For the strongest pairing security, use the QR code.",
+  "aboutLicenses": "Open-source licenses",
+  "aboutLicensesHint": "Free and open-source components bundled in medXfer (Apache 2.0, BSD, MIT, LGPL v3, OFL)"
 }
