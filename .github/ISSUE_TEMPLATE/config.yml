@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability / Faille de sécurité
+    url: https://github.com/Medboy224/medXfer/security/advisories/new
+    about: Privately report a security vulnerability (never post it publicly) / Signaler une faille de sécurité en privé
