@@ -1363,6 +1363,79 @@ void main() {
       expect(h.log.where((x) => x == 'rejoin'), hasLength(totalRejoins));
     });
   });
+
+  group('stopping own hotspot before joining another device network', () {
+    test('pairLink stops an active own hotspot before joining a peer network', () async {
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+
+      await c.startHotspot();
+      expect(c.myHotspot, isNotNull);
+      h.log.clear();
+      core.calls.clear();
+
+      final uri = PairLink.withNetwork(
+        'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.49.1&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires',
+        const LinkNetwork(ssid: 'DIRECT-LJ-medXfer', passphrase: 'secret', security: 1, band: WifiBand.ghz24),
+      );
+      await c.pairLink(PairLink.parse(uri)!);
+
+      expect(c.myHotspot, isNull);
+      final stopIdx = h.log.indexOf('stop');
+      final joinIdx = h.log.indexOf('join DIRECT-LJ-medXfer secret 1');
+      expect(stopIdx, greaterThanOrEqualTo(0), reason: 'own hotspot must be stopped before joining');
+      expect(joinIdx, greaterThan(stopIdx), reason: 'own hotspot must stop before hotspot.join runs');
+    });
+
+    test('joinForBle stops an active own hotspot before joining a peer network', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final h = _FakeHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+
+      expect(await c.networkForBle(fiveGhz: false), isNotNull);
+      expect(c.myHotspot, isNotNull);
+      h.log.clear();
+
+      final ok = await c.joinForBle(const LinkNetwork(ssid: 'DIRECT-LJ-medXfer', passphrase: 'secret', security: 1, band: WifiBand.ghz24));
+      expect(ok, isTrue);
+      expect(c.myHotspot, isNull);
+      final stopIdx = h.log.indexOf('stop');
+      final joinIdx = h.log.indexOf('join DIRECT-LJ-medXfer secret 1');
+      expect(stopIdx, greaterThanOrEqualTo(0), reason: 'BLE hotspot must be stopped before joining another');
+      expect(joinIdx, greaterThan(stopIdx), reason: 'BLE hotspot must stop before hotspot.join runs');
+    });
+
+    test('pairLink stops an in-flight own hotspot start before joining', () async {
+      final core = _core()
+        ..on('set_network_info', (_) => const FakeAnswer())
+        ..on('pair_uri', (_) => const FakeAnswer());
+      final h = _SlowHotspot();
+      final c = Connection(core, network: _AndroidNetwork(), hotspot: h);
+      addTearDown(c.dispose);
+
+      final starting = c.startHotspot();
+      await _until(() => h.pendingStarts.isNotEmpty);
+
+      final uri = PairLink.withNetwork(
+        'medxfer://v1/pair?fp=BDIT4HBWQWRXEBCU2SDYMPXJ6BOEMDZ3ESH7UVXEYYCGO2NW7JSA&a=192.168.49.1&p=18887&s=q3Lk9xYd0r_2mWz8Vt1pAg&exp=$_expires',
+        const LinkNetwork(ssid: 'DIRECT-LJ-medXfer', passphrase: 'secret', security: 1, band: WifiBand.ghz24),
+      );
+      await c.pairLink(PairLink.parse(uri)!);
+      h.pendingStarts.removeAt(0).complete(const HotspotInfo(ssid: 'DIRECT-GS-medXfer', passphrase: 'old', security: 1, address: '192.168.49.1'));
+      await starting;
+
+      expect(c.myHotspot, isNull);
+      final stopIdx = h.log.indexOf('stop');
+      final joinIdx = h.log.indexOf('join DIRECT-LJ-medXfer secret 1');
+      expect(stopIdx, greaterThanOrEqualTo(0));
+      expect(joinIdx, greaterThan(stopIdx));
+    });
+  });
 }
 
 /// A hotspot whose start (and optionally permission) waits for a Completer, to test cancellation.

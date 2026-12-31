@@ -78,7 +78,7 @@ class WifiDirectGroup(context: Context) {
             // hotspot is taken instead.
             m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
                 if (gen != generation) return@requestGroupInfo
-                val ours = g != null && g.isGroupOwner && g.networkName?.endsWith("-medXfer") == true
+                val ours = g != null && isMedxferP2pGroup(g.isGroupOwner, g.networkName)
                 if (ours) runCatching { m.removeGroup(ch, null) }
                 main.postDelayed({ if (gen == generation) create(m, ch, config, gen) }, if (ours) 500 else 0)
             }
@@ -136,6 +136,61 @@ class WifiDirectGroup(context: Context) {
                 override fun onSuccess() = finish()
                 override fun onFailure(reason: Int) = finish()
             })
+        } catch (_: Exception) {
+            finish()
+        }
+    }
+
+    /**
+     * Removes any active medXfer Wi-Fi Direct group, including an orphan left by an earlier run,
+     * before joining another device's network so local 192.168.49.1 routing cannot hijack the dial.
+     * Never removes another app's group.
+     */
+    @SuppressLint("MissingPermission")
+    fun clearOurs(done: () -> Unit) {
+        if (running) return stop(done)
+        if (pending != null) {
+            generation++
+            val prev = pending
+            pending = null
+            prev?.invoke(null, "stopped")
+        }
+        val m = manager
+        val ch = channel
+        if (m == null || ch == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return done()
+        if (!runCatching { wifi.isWifiEnabled }.getOrDefault(false)) return done()
+        var finished = false
+        val timeout = Runnable {
+            if (!finished) {
+                finished = true
+                done()
+            }
+        }
+        fun finish() {
+            if (finished) return
+            finished = true
+            main.removeCallbacks(timeout)
+            done()
+        }
+        main.postDelayed(timeout, 1500)
+        try {
+            m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
+                if (finished) return@requestGroupInfo
+                if (g == null || !isMedxferP2pGroup(g.isGroupOwner, g.networkName)) return@requestGroupInfo finish()
+                try {
+                    m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            main.postDelayed({ finish() }, 300)
+                        }
+
+                        override fun onFailure(reason: Int) = finish()
+                    })
+                } catch (_: Exception) {
+                    finish()
+                }
+            }
+        } catch (_: SecurityException) {
+            finish()
         } catch (_: Exception) {
             finish()
         }
