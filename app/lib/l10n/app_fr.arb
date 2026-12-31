@@ -561,5 +561,10 @@
   "aboutCryptoWarningTitle": "Cryptographie en attente de revue externe (G4)",
   "aboutCryptoWarningBody": "Version bêta — cryptographie non auditée. L'appairage par PIN et Bluetooth utilise CPace (draft-irtf-cfrg-cpace-21), vérifié contre les vecteurs de test du brouillon. Pour l'appairage le plus sûr, utilisez le QR code.",
   "aboutLicenses": "Licences open source",
-  "aboutLicensesHint": "Composants libres inclus dans medXfer (Apache 2.0, BSD, MIT, LGPL v3, OFL)"
+  "aboutLicensesHint": "Composants libres inclus dans medXfer (Apache 2.0, BSD, MIT, LGPL v3, OFL)",
+  "aboutPoweredBy": "Propulsé par Go et Flutter",
+  "aboutTechGo": "Go · cœur chiffré et transfert",
+  "aboutTechFlutter": "Flutter · interface multiplateforme",
+  "licensesComponents": "Composants open source ({count})",
+  "licenseCount": "{count, plural, =1{1 licence} other{{count} licences}}"
 }
