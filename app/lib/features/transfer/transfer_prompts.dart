@@ -175,10 +175,11 @@ class _OfferDialogState extends State<_OfferDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            o.name,
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
-          ),
+          if (o.name.isNotEmpty)
+            Text(
+              o.name,
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+            ),
           const SizedBox(height: 2),
           Text(
             '${l.filesCount(o.files)} · ${formatBytes(context, o.bytes)}',

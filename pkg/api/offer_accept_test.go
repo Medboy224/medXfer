@@ -27,7 +27,7 @@ func TestAcceptOfAnotherTransferKeepsTheOffer(t *testing.T) {
 	if e := pair.Receiver.WaitEventAny(30*time.Second, "transfer_complete", "transfer_failed"); e.Event != "transfer_complete" {
 		t.Fatalf("the transfer: %s %s", e.Event, e.Data)
 	}
-	if got, _ := os.ReadFile(filepath.Join(recvDir, "a.txt")); string(got) != "the file sent" {
+	if got, _ := os.ReadFile(filepath.Join(recvDir, "Documents", "a.txt")); string(got) != "the file sent" {
 		t.Fatalf("received %q", got)
 	}
 }

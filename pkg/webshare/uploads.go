@@ -49,6 +49,7 @@ type upload struct {
 	ticket string
 	state  string
 	files  []*upFile
+	root   *os.Root // ReceiveDir root while accepted (STO-13), closed on completion/drop
 	total  int64
 	said   time.Time // the last upload_progress
 
@@ -118,12 +119,13 @@ func (s *Session) progress(up *upload) {
 
 type upFile struct {
 	Name     string // the base name kept (WEB-07)
+	cat      string // English category folder (#459)
 	Size     int64
 	received int64
-	part     string   // the part file, while it comes
+	partRel  string   // slash path relative to up.root, while it comes
 	made     bool     // the part file exists, made by this upload's first chunk
 	f        *os.File // open while one of its chunks is written: never all at once (H-11)
-	final    string   // the name it got once complete
+	final    string   // full path it got once complete
 }
 
 // UploadFile is an announced file, as the host sees it.
@@ -261,10 +263,17 @@ func (s *Session) Answer(ticket string, accept bool) error {
 		s.fail(up, true) // nothing written: the quota comes back
 		return err
 	}
-	// The part files are made as their first chunk comes, each open only while one of its
-	// chunks is written (H-11).
+	root, err := os.OpenRoot(s.opts.ReceiveDir)
+	if err != nil {
+		s.fail(up, true)
+		return err
+	}
+	up.root = root
+	// The part files are made in their category folder as their first chunk comes, each open
+	// only while one of its chunks is written (H-11, STO-13, #459).
 	for i, f := range up.files {
-		f.part = filepath.Join(s.opts.ReceiveDir, fmt.Sprintf(".medxfer-%s-%d.part", ticket, i))
+		f.cat = engine.CategoryDir(f.Name)
+		f.partRel = path.Join(f.cat, fmt.Sprintf(".medxfer-%s-%d.part", ticket, i))
 	}
 	up.state = upAccepted
 	s.emit(Event{Kind: "upload_accepted", Data: map[string]any{"ticket": ticket}})
@@ -272,7 +281,7 @@ func (s *Session) Answer(ticket string, accept bool) error {
 		if f.Size > 0 {
 			continue
 		}
-		err := s.openPart(f)
+		err := s.openPart(up, f)
 		if err == nil {
 			err = s.complete(up, i)
 		}
@@ -284,14 +293,20 @@ func (s *Session) Answer(ticket string, accept bool) error {
 	return nil
 }
 
-// openPart opens f's part file to write its next chunk: made by its first one (never a file
-// already there), opened again by the others.
-func (s *Session) openPart(f *upFile) error {
+// openPart opens f's part file inside up.root to write its next chunk: made by its first one
+// (never a file already there), opened again by the others.
+func (s *Session) openPart(up *upload, f *upFile) error {
+	if up.root == nil {
+		return errors.New("webshare: upload root closed")
+	}
+	if err := up.root.MkdirAll(f.cat, 0o755); err != nil {
+		return err
+	}
 	flag := os.O_WRONLY
 	if !f.made {
 		flag |= os.O_CREATE | os.O_EXCL
 	}
-	file, err := os.OpenFile(f.part, flag, 0o644)
+	file, err := up.root.OpenFile(filepath.FromSlash(f.partRel), flag, 0o644)
 	if err != nil {
 		return err
 	}
@@ -343,9 +358,13 @@ func (s *Session) drop(up *upload) {
 			_ = f.f.Close()
 			f.f = nil
 		}
-		if f.made && f.final == "" {
-			_ = os.Remove(f.part)
+		if f.made && f.final == "" && up.root != nil {
+			_ = up.root.Remove(filepath.FromSlash(f.partRel))
 		}
+	}
+	if up.root != nil {
+		_ = up.root.Close()
+		up.root = nil
 	}
 }
 
@@ -410,7 +429,7 @@ func (s *Session) handleChunk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "offset", "received": f.received})
 		return
 	}
-	if err := s.openPart(f); err != nil {
+	if err := s.openPart(up, f); err != nil {
 		s.fail(up, false)
 		writeError(w, http.StatusInternalServerError, "write_failed")
 		return
@@ -468,13 +487,13 @@ func (s *Session) handleChunk(w http.ResponseWriter, r *http.Request) {
 // (STO-01): after a power loss, a file shown as received is never empty (#313). Tests replace it.
 var syncFile = func(f *os.File) error { return f.Sync() }
 
-// syncDir makes a rename in dir durable on Unix. Windows cannot open a folder for fsync; NTFS
-// journals the rename itself.
-func syncDir(dir string) {
-	if runtime.GOOS == "windows" {
+// syncDir makes a rename inside root's rel folder durable on Unix. Windows cannot open a
+// folder for fsync; NTFS journals the rename itself.
+func syncDir(root *os.Root, rel string) {
+	if runtime.GOOS == "windows" || root == nil {
 		return
 	}
-	if d, err := os.Open(dir); err == nil {
+	if d, err := root.Open(rel); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
@@ -493,11 +512,13 @@ func (s *Session) complete(up *upload, index int) error {
 	}
 	f.f = nil
 	_, base, ext := engine.SplitNameAndExt(f.Name)
-	for n := 0; ; n++ {
-		final := filepath.Join(s.opts.ReceiveDir, engine.FormatCandidateName("", base, n, ext))
-		// Taken first, then replaced by the part file: a name another writer takes meanwhile
-		// is never overwritten.
-		hold, err := os.OpenFile(final, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	const maxUploadCandidates = 10000
+	var renamed bool
+	for n := 0; n < maxUploadCandidates; n++ {
+		osRel := filepath.FromSlash(path.Join(f.cat, engine.FormatCandidateName("", base, n, ext)))
+		// Taken first inside os.Root (STO-13), then replaced by the part file: a name another
+		// writer takes meanwhile is never overwritten (STO-09).
+		hold, err := up.root.OpenFile(osRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if errors.Is(err, os.ErrExist) {
 			continue
 		}
@@ -505,19 +526,27 @@ func (s *Session) complete(up *upload, index int) error {
 			return err
 		}
 		_ = hold.Close()
-		if err := os.Rename(f.part, final); err != nil {
-			_ = os.Remove(final)
+		if err := up.root.Rename(filepath.FromSlash(f.partRel), osRel); err != nil {
+			_ = up.root.Remove(osRel)
 			return err
 		}
-		f.final = final
-		syncDir(filepath.Dir(final))
+		f.final = filepath.Join(s.opts.ReceiveDir, osRel)
+		syncDir(up.root, f.cat)
+		renamed = true
 		break
+	}
+	if !renamed {
+		return fmt.Errorf("webshare: no free name for %s", f.Name)
 	}
 	s.emit(Event{Kind: "upload_file_done", Data: map[string]any{"ticket": up.ticket, "index": index, "name": filepath.Base(f.final), "path": f.final, "size": f.Size}})
 	for _, other := range up.files {
 		if other.final == "" {
 			return nil
 		}
+	}
+	if up.root != nil {
+		_ = up.root.Close()
+		up.root = nil
 	}
 	up.state = upDone
 	s.release(up, false)

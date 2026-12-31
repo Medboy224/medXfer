@@ -222,16 +222,15 @@ func (r *Receiver) Run(ctx context.Context, addr string, offer protocol.Offer) (
 		}
 		defer root.Close()
 		run.root = root
-		place, err := run.findRoot()
-		if err != nil {
+		if err := run.findRoots(); err != nil {
 			return nil, err
 		}
-		if place.Skip { // "skip": the folder is there, the whole offer is refused (D5)
-			for i := range run.items {
-				run.endItem(i, ItemSkipped, fmt.Errorf("the folder %q is already there", place.Name))
+		for i, f := range run.itemFolder {
+			if f != nil && f.skip { // "skip": the folder is there, all its items are skipped (STO-10)
+				run.endItem(i, ItemSkipped, fmt.Errorf("the folder %q is already there", f.dir))
 			}
 		}
-		if run.inRoot {
+		if len(run.folderList) > 0 {
 			run.batch = store.NewBatch(root) // nil where the system has no syncfs
 		}
 	}
@@ -276,8 +275,10 @@ func (r *Receiver) Run(ctx context.Context, addr string, offer protocol.Offer) (
 	run.flushes.Wait()   // and a batch its timer flushes: the root closes after it (H-5)
 	run.closeAll()
 	run.emitProgress(0)
-	if run.inRoot && run.allEnded() && !run.partial() {
-		_ = store.UnmarkRoot(run.root, run.rootDir, run.rootKey) // every file is there
+	for _, f := range run.folderList {
+		if !f.skip && run.folderComplete(f) {
+			_ = store.UnmarkRoot(run.root, f.dir, f.key) // every file of this folder is there
+		}
 	}
 
 	results := run.results()
@@ -326,16 +327,16 @@ type run struct {
 	liveMu sync.Mutex
 	live   map[net.Conn]struct{}
 
-	// The transfer's root folder (STO-10): inRoot unless it is a single file. Its items go to
-	// rootDir/<path without strip>; the folder and its marker are made with the first file.
-	inRoot   bool
-	rootBase string
-	strip    string
-	rootDir  string
-	rootKey  store.Key
-	localKey []byte // Device's key of the resume keys
-	markOnce sync.Once
-	markErr  error
+	// Sent top-level folders (STO-10, #459): each folder is received in a fresh root under
+	// Folders/<name> with its own marker, while flat files go directly to <Category>/<name>.
+	folders    map[string]*folderRoot // keyed by lowercase top folder name
+	folderList []*folderRoot          // deterministic offer order
+	itemFolder []*folderRoot          // per-item folderRoot; nil for flat files
+	localKey   []byte                 // Device's key of the resume keys
+
+	// Flat-file resolved names reserved in this run, preventing concurrent rename collisions.
+	reserveMu sync.Mutex
+	reserved  map[string]int
 
 	// The batch of files received in one go (WP-4.11). Lock order: st.mu, batchMu, r.mu.
 	batchMu    sync.Mutex
@@ -345,82 +346,109 @@ type run struct {
 	flushes    sync.WaitGroup // batches being flushed: Run waits for them (H-5)
 }
 
-// rootName is a name the offer proposes for its root folder, if it is one safe component;
-// "medXfer" otherwise.
-func rootName(proposed string) string {
-	if safe, err := engine.SafeRelPath(proposed); err == nil && !strings.Contains(safe, "/") {
-		return safe
-	}
-	return "medXfer"
+type folderRoot struct {
+	top      string // original top path component (validated by SafeRelPath)
+	base     string // "Folders/<top>"
+	dir      string // resolved folder relative to OutDir
+	key      store.Key
+	count    int
+	bytes    int64
+	resume   bool
+	skip     bool
+	markOnce sync.Once
+	markErr  error
 }
 
-// planRoot decides where the items of the offer go (STO-10, decision D5). A single file
-// without a folder goes to the destination itself. Otherwise the items go to a root folder:
-// the folder they all are in (a folder sent), or the root the offer proposes (several paths).
-func (ru *run) planRoot(offer protocol.Offer) {
-	items := offer.Items
-	if len(items) == 1 && !strings.ContainsAny(items[0].Path, `/\`) {
-		return
-	}
-	top := ""
-	for i, it := range items {
-		p := strings.ReplaceAll(it.Path, `\`, "/")
-		j := strings.IndexByte(p, '/')
-		if j <= 0 || (i > 0 && p[:j] != top) {
-			top = ""
-			break
+// planRoots classifies each offer item (STO-10, #459): flat files (no '/') go directly into
+// their category subfolder; items inside a sent folder share one folderRoot under Folders/.
+func (ru *run) planRoots(offer protocol.Offer) {
+	ru.folders = map[string]*folderRoot{}
+	ru.folderList = nil
+	ru.itemFolder = make([]*folderRoot, len(offer.Items))
+	for i, it := range offer.Items {
+		safe, err := engine.SafeRelPath(it.Path)
+		if err != nil {
+			continue // rejected in open without touching disk (STO-12)
 		}
-		top = p[:j]
+		j := strings.IndexByte(safe, '/')
+		if j <= 0 {
+			continue
+		}
+		top := safe[:j]
+		lk := strings.ToLower(top)
+		f := ru.folders[lk]
+		if f == nil {
+			f = &folderRoot{top: top, base: engine.CategoryFolders + "/" + top}
+			ru.folders[lk] = f
+			ru.folderList = append(ru.folderList, f)
+		}
+		f.count++
+		f.bytes += it.Size
+		ru.itemFolder[i] = f
 	}
-	ru.inRoot = true
-	if top != "" && rootName(top) == top {
-		ru.rootBase, ru.strip = top, top+"/"
-	} else {
-		ru.rootBase = rootName(offer.Root)
+	for _, f := range ru.folderList {
+		f.key = store.RootKey(ru.localKey, ru.r.SenderKey, f.base, f.count, f.bytes)
 	}
-	ru.rootKey = store.RootKey(ru.localKey, ru.r.SenderKey, ru.rootBase, len(items), offer.TotalBytes)
 }
 
-// findRoot plans and resolves the transfer's root folder, without writing anything. A single
-// file has none: the zero RootPlace.
-func (ru *run) findRoot() (store.RootPlace, error) {
-	ru.planRoot(ru.offer)
-	if !ru.inRoot {
-		return store.RootPlace{}, nil
+// findRoots plans and resolves every sent folder root without writing anything.
+func (ru *run) findRoots() error {
+	ru.planRoots(ru.offer)
+	claimed := make(map[string]bool, len(ru.folderList))
+	for _, f := range ru.folderList {
+		place, err := store.ResolveRootReserved(ru.root, f.base, f.key, ru.r.Policy, func(c string) bool {
+			return claimed[strings.ToLower(c)]
+		})
+		if err != nil {
+			return err
+		}
+		f.dir, f.resume, f.skip = place.Name, place.Resume, place.Skip
+		if !f.skip {
+			claimed[strings.ToLower(f.dir)] = true
+		}
 	}
-	place, err := store.ResolveRoot(ru.root, ru.rootBase, ru.rootKey, ru.r.Policy)
-	if err != nil {
-		return place, err
-	}
-	ru.rootDir = place.Name
-	return place, nil
+	return nil
 }
 
-// policy is the collision policy of an item. In the transfer's own folder, a final file is
-// one of this transfer, received in an earlier session: done. Nothing of the user is there to
-// rename or overwrite.
-func (ru *run) policy() store.Policy {
-	if ru.inRoot {
+// folderComplete reports whether every item belonging to f finished in ItemDone.
+func (ru *run) folderComplete(f *folderRoot) bool {
+	ru.r.mu.Lock()
+	defer ru.r.mu.Unlock()
+	for i, own := range ru.itemFolder {
+		if own == f && ru.items[i].state != ItemDone {
+			return false
+		}
+	}
+	return true
+}
+
+// policyFor is the collision policy of item st. Inside a sent folder's own root, an existing
+// final file belongs to an earlier resumed session and is skipped; flat category files follow
+// the configured policy file-by-file.
+func (ru *run) policyFor(st *item) store.Policy {
+	if ru.itemFolder[st.it.Item] != nil {
 		return store.PolicySkip
 	}
 	return ru.r.Policy
 }
 
 // itemName is where item path (checked by SafeRelPath) goes in the destination.
-func (ru *run) itemName(safe string) string {
-	if !ru.inRoot {
-		return safe
+func (ru *run) itemName(st *item, safe string) string {
+	if f := ru.itemFolder[st.it.Item]; f != nil {
+		j := strings.IndexByte(safe, '/')
+		return f.dir + "/" + safe[j+1:]
 	}
-	return ru.rootDir + "/" + strings.TrimPrefix(safe, ru.strip)
+	return engine.CategoryDir(safe) + "/" + safe
 }
 
-// markRoot makes the root folder and its marker, once, before the first file is written.
-func (ru *run) markRoot() error {
-	if !ru.inRoot {
+// markRoot makes the item's folder root and marker once, before its first file is written.
+func (ru *run) markRoot(st *item) error {
+	f := ru.itemFolder[st.it.Item]
+	if f == nil {
 		return nil
 	}
-	ru.markOnce.Do(func() { ru.markErr = store.MarkRoot(ru.root, ru.rootDir, ru.rootKey) })
-	return ru.markErr
+	f.markOnce.Do(func() { f.markErr = store.MarkRoot(ru.root, f.dir, f.key) })
+	return f.markErr
 }
 
 // hashDelay slows every hash down; tests use it to make the hash the limiting stage (DEV-04).
@@ -465,7 +493,7 @@ func (ru *run) params(st *item, overwrite bool) store.Params {
 		Key:  store.ResumeKey(ru.localKey, r.SenderKey, st.it.Path, st.it.Size, st.it.MTime),
 		Size: st.it.Size, ChunkSize: ru.chunks,
 		VerifyFull: r.VerifyFull, NoSync: r.NoSync, Overwrite: overwrite,
-		Owned: ru.inRoot, // the root folder is this transfer's only (STO-10)
+		Owned: ru.itemFolder[st.it.Item] != nil, // owned only inside a sent folder root (STO-10)
 	}
 	if ru.stages != nil {
 		p.OnSyncWait = func(d time.Duration) { ru.stages.OnStage(StageFsync, ru.workers, d, 0) }
@@ -531,7 +559,7 @@ var errNoDevice = errors.New("transfer: no device identity to key the resume key
 // accepted takes no memory in proportion to the sizes it announces (STO-08, #368).
 func newPlan(r *Receiver, offer protocol.Offer) *run {
 	ru := &run{r: r, offer: offer, start: time.Now(), speed: newSpeedMeter(), chunks: offer.ChunkSize, active: map[int]struct{}{},
-		live: map[net.Conn]struct{}{}, localKey: r.Device.LocalKey(localKeyLabel)}
+		live: map[net.Conn]struct{}{}, localKey: r.Device.LocalKey(localKeyLabel), reserved: map[string]int{}}
 	ru.items = make([]*item, len(offer.Items))
 	for i, it := range offer.Items {
 		ru.items[i] = &item{it: it, total: protocol.Chunks(it.Size, offer.ChunkSize), attempts: map[uint32]int{}}
@@ -720,7 +748,22 @@ func (ru *run) open(st *item) error {
 	if err != nil {
 		return err
 	}
-	place, err := store.Resolve(ru.root, ru.itemName(safe), ru.params(st, false), ru.policy())
+	var place store.Place
+	if ru.itemFolder[st.it.Item] == nil {
+		ru.reserveMu.Lock()
+		p := ru.params(st, false)
+		p.Reserved = func(c string) bool {
+			owner, ok := ru.reserved[strings.ToLower(c)]
+			return ok && owner != st.it.Item
+		}
+		place, err = store.Resolve(ru.root, ru.itemName(st, safe), p, ru.policyFor(st))
+		if err == nil && !place.Done {
+			ru.reserved[strings.ToLower(place.Name)] = st.it.Item
+		}
+		ru.reserveMu.Unlock()
+	} else {
+		place, err = store.Resolve(ru.root, ru.itemName(st, safe), ru.params(st, false), ru.policyFor(st))
+	}
 	if err != nil {
 		return err
 	}
@@ -763,7 +806,7 @@ func (ru *run) open(st *item) error {
 // that took the name meanwhile unless the policy is to overwrite (STO-01). Called with st.mu
 // held.
 func (ru *run) create(st *item) error {
-	if err := ru.markRoot(); err != nil {
+	if err := ru.markRoot(st); err != nil {
 		return err
 	}
 	f, err := store.Open(ru.root, st.place.Name, ru.params(st, st.place.Overwrite))
@@ -895,6 +938,13 @@ func (ru *run) setAside(i int, gen uint32) (first bool) {
 		if st.f != nil {
 			_ = st.f.Suspend()
 			st.f = nil
+		}
+		if st.place.Name != "" {
+			ru.reserveMu.Lock()
+			if key := strings.ToLower(st.place.Name); ru.reserved[key] == st.it.Item {
+				delete(ru.reserved, key)
+			}
+			ru.reserveMu.Unlock()
 		}
 		st.opened = false
 		st.processed.Store(0)

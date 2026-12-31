@@ -100,6 +100,9 @@ type Params struct {
 	// disk a commit behind. The commits themselves run beside the transfer and are not
 	// reported (DEV-03, #304).
 	OnSyncWait func(time.Duration)
+	// Reserved reports whether a candidate slash path is already claimed by another item of
+	// the same transfer (flat-file category receives, #459).
+	Reserved func(string) bool
 }
 
 func (p Params) chunks() uint32 {

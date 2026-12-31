@@ -33,8 +33,8 @@ class ReceiveFolders {
   final Folders folders;
   final Future<bool> Function(String dir) _exists;
 
-  /// Android: received files may be sorted by type.
-  bool get sorts => storage.supported;
+  /// Category sorting now lives in the Go core for every platform (#459, STO-10).
+  bool get sorts => false;
 
   /// Where files go when the user chose no folder.
   Future<String> defaultDir() async => storage.supported ? storage.root() : folders.downloadDir();
@@ -46,8 +46,9 @@ class ReceiveFolders {
   /// The folder received files go to now, for the settings: the chosen one, else the default.
   Future<String> current() async => (await placeFor(null)).dir;
 
-  /// The folder of offer: the chosen one if it is still there and allowed, else the default;
-  /// on Android, in the offer's type folder when the user sorts by type.
+  /// The base receive folder of offer: the chosen one if it is still there and allowed, else
+  /// the default. The Go core sorts items into Images/, Videos/, Audio/, Apps/, Documents/,
+  /// Folders/, and Other/ directly beneath this root (#459).
   Future<ReceivePlace> placeFor(IncomingOffer? offer) async {
     final chosen = settings.receiveDir;
     var dir = await defaultDir();
@@ -58,9 +59,6 @@ class ReceiveFolders {
       } else {
         gone = chosen;
       }
-    }
-    if (offer != null && sorts && settings.sortByType) {
-      dir = '$dir/${typeFolderFor(offer.items.isEmpty ? [offer.name] : [for (final i in offer.items) i.path])}';
     }
     return ReceivePlace(dir, gone: gone);
   }

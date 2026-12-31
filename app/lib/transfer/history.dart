@@ -10,6 +10,23 @@ enum Direction { sent, received }
 /// How a transfer ended.
 enum Outcome { completed, partial, canceled, rejected, failed }
 
+/// Cap stored per-transfer items in history.json so huge folders stay compact (#459).
+const maxHistoryItems = 200;
+
+/// One file recorded inside a [HistoryEntry] (#459).
+class HistoryItem {
+  const HistoryItem({required this.path, required this.size, this.folder = '', this.completed = true});
+  factory HistoryItem.fromJson(Map<String, Object?> m) => HistoryItem(
+    path: (m['path'] as String?) ?? '', size: (m['size'] as num?)?.toInt() ?? 0,
+    folder: (m['folder'] as String?) ?? '', completed: m['completed'] != false,
+  );
+  final String path, folder;
+  final int size;
+  final bool completed;
+  String get name => path.replaceAll(r'\', '/').split('/').last;
+  Map<String, Object?> toJson() => {'path': path, 'size': size, if (folder.isNotEmpty) 'folder': folder, if (!completed) 'completed': false};
+}
+
 class HistoryEntry {
   const HistoryEntry({
     required this.at,
@@ -20,6 +37,7 @@ class HistoryEntry {
     required this.outcome,
     this.folder = '',
     this.name = '',
+    this.items = const [],
   });
 
   factory HistoryEntry.fromJson(Map<String, Object?> m) => HistoryEntry(
@@ -31,6 +49,10 @@ class HistoryEntry {
     outcome: Outcome.values.firstWhere((o) => o.name == m['outcome'], orElse: () => Outcome.failed),
     folder: (m['folder'] as String?) ?? '',
     name: (m['name'] as String?) ?? '',
+    items: [
+      for (final x in (m['items'] as List?) ?? const [])
+        if (x is Map<String, Object?>) HistoryItem.fromJson(x),
+    ],
   );
 
   final DateTime at;
@@ -46,6 +68,9 @@ class HistoryEntry {
   /// The file, or the folder, as the offer named it.
   final String name;
 
+  /// Individual items of the transfer, up to [maxHistoryItems] (#459).
+  final List<HistoryItem> items;
+
   Map<String, Object?> toJson() => {
     'at': at.toUtc().toIso8601String(),
     'direction': direction.name,
@@ -55,6 +80,7 @@ class HistoryEntry {
     'outcome': outcome.name,
     if (folder.isNotEmpty) 'folder': folder,
     if (name.isNotEmpty) 'name': name,
+    if (items.isNotEmpty) 'items': [for (final x in items) x.toJson()],
   };
 }
 

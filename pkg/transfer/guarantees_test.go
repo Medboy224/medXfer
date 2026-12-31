@@ -231,7 +231,7 @@ func TestChangedSourceStartsOver(t *testing.T) {
 	if _, err := first.Run(ctx, p.addr, offer); !errors.Is(err, context.Canceled) {
 		t.Fatalf("first run: %v, want context.Canceled", err)
 	}
-	if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(offer.Items[0].Path)) + store.PartSuffix); err != nil {
+	if _, err := os.Stat(expectedPath(out, offer.Items[0].Path) + store.PartSuffix); err != nil {
 		t.Fatalf("the first run left no partial file: the test proves nothing (%v)", err)
 	}
 
@@ -255,7 +255,7 @@ func TestChangedSourceStartsOver(t *testing.T) {
 	if res[0].State != ItemDone {
 		t.Fatalf("second run: %+v", res)
 	}
-	stale := filepath.Join(out, filepath.FromSlash(offer.Items[0].Path))
+	stale := expectedPath(out, offer.Items[0].Path)
 	if res[0].SavedPath == stale {
 		t.Fatal("the new content was written over the partial file of the old one")
 	}
@@ -340,7 +340,7 @@ func TestNoFinalNameBeforeTheEnd(t *testing.T) {
 		done <- res
 	}()
 	v.wait(t)
-	final := filepath.Join(out, filepath.FromSlash(offer.Items[0].Path))
+	final := expectedPath(out, offer.Items[0].Path)
 	if _, err := os.Stat(final); err == nil {
 		t.Fatal("the file has its final name while it is being received")
 	}
@@ -373,7 +373,7 @@ func TestOtherSenderDoesNotResume(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { <-v.reached; cancel() }()
 	_, _ = first.Run(ctx, p.addr, offer)
-	part := filepath.Join(out, filepath.FromSlash(offer.Items[0].Path)) + store.PartSuffix
+	part := expectedPath(out, offer.Items[0].Path) + store.PartSuffix
 	before, err := os.ReadFile(part)
 	if err != nil {
 		t.Fatalf("the first run left no partial file: %v", err)

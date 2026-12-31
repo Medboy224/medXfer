@@ -7,33 +7,44 @@ import 'dart:io';
 
 import 'folders.dart' show platformChannel;
 
-/// The folders of medXfer/, by type (J2). Their names stay the same whatever the language: a
-/// change of language must not split the received files.
-const typeFolders = (apps: 'Apps', photos: 'Photos', videos: 'Vidéos', music: 'Musique', files: 'Fichiers');
+/// English category subfolders matching Go's pkg/engine/category.go (#459, STO-10).
+/// Kept language-independent so changing UI locale never splits received files.
+const typeFolders = (
+  images: 'Images',
+  videos: 'Videos',
+  audio: 'Audio',
+  apps: 'Apps',
+  documents: 'Documents',
+  folders: 'Folders',
+  other: 'Other',
+);
 
-const _photos = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'dng', 'avif'};
-const _videos = {'mp4', 'mkv', 'mov', 'avi', 'webm', '3gp', 'm4v', 'ts', 'wmv'};
-const _music = {'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus', 'wma', 'amr', 'mid'};
+const _images = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'dng', 'avif', 'svg', 'ico', 'raw', 'cr2', 'nef', 'arw'};
+const _videos = {'mp4', 'mkv', 'mov', 'avi', 'webm', '3gp', 'm4v', 'ts', 'wmv', 'flv', 'mpeg', 'mpg', 'ogv'};
+const _audio = {'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus', 'wma', 'amr', 'mid', 'midi', 'aiff', 'aif', 'alac'};
 const _apps = {'apk', 'apks', 'xapk', 'apkm'};
+const _documents = {'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'txt', 'rtf', 'csv', 'md', 'epub', 'mobi', 'azw', 'azw3', 'fb2', 'djvu', 'pages', 'numbers', 'key'};
 
-/// The folder of one file, by its extension.
+/// The category subfolder of one file, by its extension.
 String typeFolderOf(String path) {
   final name = path.replaceAll('\\', '/').split('/').last.toLowerCase();
   final dot = name.lastIndexOf('.');
-  final ext = dot < 0 ? '' : name.substring(dot + 1);
-  if (_photos.contains(ext)) return typeFolders.photos;
+  final ext = dot <= 0 || dot == name.length - 1 ? '' : name.substring(dot + 1);
+  if (_images.contains(ext)) return typeFolders.images;
   if (_videos.contains(ext)) return typeFolders.videos;
-  if (_music.contains(ext)) return typeFolders.music;
+  if (_audio.contains(ext)) return typeFolders.audio;
   if (_apps.contains(ext)) return typeFolders.apps;
-  return typeFolders.files;
+  if (_documents.contains(ext)) return typeFolders.documents;
+  return typeFolders.other;
 }
 
-/// The folder of an offer: its files' type when they all share one, else Fichiers. An offer
-/// stays whole in one folder: a folder sent is never split.
+/// The subfolder where all items of an offer land under the receive root, or '' when items
+/// span multiple categories (#459).
 String typeFolderFor(List<String> paths) {
-  if (paths.isEmpty) return typeFolders.files;
-  final first = typeFolderOf(paths.first);
-  return paths.every((p) => typeFolderOf(p) == first) ? first : typeFolders.files;
+  if (paths.isEmpty) return '';
+  String folderOf(String p) => p.replaceAll('\\', '/').contains('/') ? typeFolders.folders : typeFolderOf(p);
+  final first = folderOf(paths.first);
+  return paths.every((p) => folderOf(p) == first) ? first : '';
 }
 
 abstract interface class ReceiveStorage {

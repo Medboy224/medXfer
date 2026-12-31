@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -114,7 +113,7 @@ func TestTamperedPartialFileIsRepaired(t *testing.T) {
 
 	// The first session left a partial file whose journal holds chunks 0 and 1 at least.
 	it := offer.Items[0]
-	part := filepath.Join(out, filepath.FromSlash(it.Path)) + store.PartSuffix
+	part := expectedPath(out, it.Path) + store.PartSuffix
 	if fi, err := os.Stat(part + ".state"); err != nil || fi.Size() < 57+2*40 {
 		t.Fatalf("the first session left no journal with two chunks (%v)", err)
 	}

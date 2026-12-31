@@ -63,7 +63,7 @@ func TestBenchOfferToDiskWithoutSync(t *testing.T) {
 	if res := runOffer(t, r, p.addr, offer); res[0].State != ItemDone {
 		t.Fatalf("result %+v", res[0])
 	}
-	got, err := os.ReadFile(filepath.Join(out, "bench.bin"))
+	got, err := os.ReadFile(filepath.Join(out, "Other", "bench.bin"))
 	if err != nil || !bytes.Equal(got, make([]byte, offer.TotalBytes)) {
 		t.Fatalf("received %d bytes (%v)", len(got), err)
 	}

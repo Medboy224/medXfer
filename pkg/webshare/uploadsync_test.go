@@ -14,7 +14,7 @@ func TestUploadSyncedBeforeItsName(t *testing.T) {
 	var synced []string
 	saved := syncFile
 	syncFile = func(f *os.File) error {
-		if _, err := os.Stat(filepath.Join(dir, "a.txt")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "Documents", "a.txt")); err == nil {
 			t.Error("synced after the file got its name")
 		}
 		synced = append(synced, f.Name())
@@ -34,7 +34,7 @@ func TestUploadSyncedBeforeItsName(t *testing.T) {
 	if code, m := g.chunk(ticket, 0, 0, []byte("0123456789")); code != http.StatusOK {
 		t.Fatalf("chunk: %d %v", code, m)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(got) != "0123456789" {
+	if got, _ := os.ReadFile(filepath.Join(dir, "Documents", "a.txt")); string(got) != "0123456789" {
 		t.Fatalf("a.txt: %q", got)
 	}
 	if len(synced) != 1 {

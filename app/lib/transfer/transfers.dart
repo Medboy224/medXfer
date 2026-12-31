@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/core.dart';
 import '../platform/file_picker.dart';
+import '../platform/storage.dart' show typeFolderFor, typeFolderOf, typeFolders;
 import 'history.dart';
 import 'receive_folders.dart';
 
@@ -41,16 +42,18 @@ class TransferItem {
       TransferItem(index: index, path: path, size: size, status: status ?? this.status, bytes: bytes ?? this.bytes);
 }
 
-/// The name to show: the folder all the items share, else the core's (which may add "(N files)",
-/// in English: the count is shown apart, in the user's language).
+final _legacyRoot = RegExp(r'^medXfer \d{4}-\d{2}-\d{2} \d{2}h\d{2}$');
+
+/// The name to show: the folder all the items share, else the core's without its English count
+/// or legacy timestamped placeholder (#459).
 String _displayName(Object? core, List<TransferItem> items) {
   if (items.length > 1) {
     String top(String p) => p.replaceAll(r'\', '/').split('/').first;
     final first = top(items.first.path);
     if (first.isNotEmpty && items.every((i) => i.path.contains('/') && top(i.path) == first)) return first;
   }
-  // The core's "(N files)" is English, and the count is shown apart already.
-  return ((core as String?) ?? '').replaceFirst(RegExp(r' \(\d+ files?\)$'), '');
+  final cleaned = ((core as String?) ?? '').replaceFirst(RegExp(r' \(\d+ files?\)$'), '');
+  return _legacyRoot.hasMatch(cleaned) ? '' : cleaned;
 }
 
 List<TransferItem> _items(Object? list) => [
@@ -596,7 +599,23 @@ class Transfers extends ChangeNotifier {
   }
 
   Future<void> _record(ActiveTransfer a, Outcome outcome) async {
-    final folder = a.direction == Direction.received ? (_receiveDir ?? await downloadDir()) : '';
+    var folder = '';
+    var base = '';
+    if (a.direction == Direction.received) {
+      base = _receiveDir ?? await downloadDir();
+      final paths = a.items.isEmpty ? [if (a.name.isNotEmpty) a.name] : [for (final i in a.items) i.path];
+      final sub = typeFolderFor(paths);
+      folder = sub.isEmpty ? base : '$base/$sub';
+    }
+    final items = [
+      for (final i in a.items.take(maxHistoryItems))
+        HistoryItem(
+          path: i.path,
+          size: i.size,
+          folder: base.isEmpty ? '' : '$base/${i.path.replaceAll(r'\', '/').contains('/') ? typeFolders.folders : typeFolderOf(i.path)}',
+          completed: i.status == ItemStatus.completed,
+        ),
+    ];
     await _remember(
       HistoryEntry(
         at: DateTime.now(),
@@ -607,6 +626,7 @@ class Transfers extends ChangeNotifier {
         outcome: outcome,
         folder: folder,
         name: a.name,
+        items: items,
       ),
     );
   }

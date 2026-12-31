@@ -71,7 +71,7 @@ func TestSenderSkipReachesTheReceiver(t *testing.T) {
 	pair.WaitTransferDone(0)
 
 	for i, want := range []bool{true, false, true} {
-		_, err := os.Stat(filepath.Join(recvDir, "shared", fmt.Sprintf("file_%d.txt", i)))
+		_, err := os.Stat(filepath.Join(recvDir, "Folders", "shared", fmt.Sprintf("file_%d.txt", i)))
 		if (err == nil) != want {
 			t.Fatalf("file_%d.txt received = %v; want %v", i, err == nil, want)
 		}
@@ -103,11 +103,11 @@ func TestReceiverSkipDuringTheTransfer(t *testing.T) {
 	pair.Receiver.Request("resume", nil)
 	pair.WaitTransferDone(0)
 
-	if _, err := os.Stat(filepath.Join(recvDir, "big", "file_3.bin")); err == nil {
+	if _, err := os.Stat(filepath.Join(recvDir, "Folders", "big", "file_3.bin")); err == nil {
 		t.Fatal("the skipped file_3.bin was received")
 	}
 	for _, name := range []string{"file_0.bin", "file_1.bin", "file_2.bin"} {
-		if _, err := os.Stat(filepath.Join(recvDir, "big", name)); err != nil {
+		if _, err := os.Stat(filepath.Join(recvDir, "Folders", "big", name)); err != nil {
 			t.Fatalf("%s missing: %v", name, err)
 		}
 	}

@@ -83,7 +83,7 @@ func TestWebShareActions(t *testing.T) {
 		t.Fatalf("chunk: %d", resp.StatusCode)
 	}
 	n.WaitEvent("web_share_upload_done", 0)
-	if got, err := os.ReadFile(filepath.Join(recv, "photo.jpg")); err != nil || string(got) != "12345" {
+	if got, err := os.ReadFile(filepath.Join(recv, "Images", "photo.jpg")); err != nil || string(got) != "12345" {
 		t.Fatalf("received %q %v", got, err)
 	}
 

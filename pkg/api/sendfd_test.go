@@ -30,12 +30,12 @@ func TestSendByDescriptor(t *testing.T) {
 	// The sender's side ends too: its screen leaves "sending" (seen on the phone, WP-B.4).
 	pair.Sender.WaitEvent("transfer_complete", 10*time.Second)
 
-	entries, _ := os.ReadDir(recvDir)
-	if len(entries) != 1 || !entries[0].IsDir() {
-		t.Fatalf("receive folder holds %v, want the transfer's folder", entries)
+	wantPath := map[string]string{
+		"photo.jpg": filepath.Join(recvDir, "Images", "photo.jpg"),
+		"note.txt":  filepath.Join(recvDir, "Documents", "note.txt"),
 	}
 	for name, data := range want {
-		got, err := os.ReadFile(filepath.Join(recvDir, entries[0].Name(), name))
+		got, err := os.ReadFile(wantPath[name])
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("%s: %d bytes (%v)", name, len(got), err)
 		}

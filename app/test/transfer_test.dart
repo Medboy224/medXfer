@@ -443,6 +443,6 @@ void main() {
     expect(find.byKey(const Key('storage-hint')), findsNothing);
     await tester.tap(find.byKey(const Key('offer-accept')));
     await tester.pumpAndSettle();
-    expect(core.calls.last.payload, {'accept': true, 'save_dir': '/storage/emulated/0/medXfer/Photos'});
+    expect(core.calls.last.payload, {'accept': true, 'save_dir': '/storage/emulated/0/medXfer'});
   });
 }

@@ -207,7 +207,7 @@ func TestCaptureShowsNothingOfTheTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := pull(t, relay.addr, *r.Offer.Offer, transfer.JoinFunc(securechan.Config{Identity: receiverID, Expected: u.Fingerprint}, id))
-	got, err := os.ReadFile(filepath.Join(out, name))
+	got, err := os.ReadFile(filepath.Join(out, "Other", name))
 	if err != nil || len(got) != size || !bytes.Equal(got[:64], marker) {
 		t.Fatalf("received file differs (%v)", err)
 	}
@@ -280,7 +280,7 @@ func TestCaptureShowsNothingOfTheCodePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := pull(t, relay.addr, *r.Offer.Offer, transfer.JoinFunc(securechan.Config{Identity: receiverID, Expected: r.Fingerprint}, id))
-	if got, err := os.ReadFile(filepath.Join(out, name)); err != nil || len(got) != size {
+	if got, err := os.ReadFile(filepath.Join(out, "Other", name)); err != nil || len(got) != size {
 		t.Fatalf("received file differs (%v)", err)
 	}
 	captured := relay.bytes()
