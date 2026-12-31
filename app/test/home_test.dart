@@ -67,6 +67,30 @@ void main() {
     expect(tester.getRect(find.text('Apps')).top, lessThan(tester.getRect(find.byKey(const Key('bottom-bar'))).top));
   });
 
+  testWidgets('the Connect button sits flush at the right edge of the bottom bar (#480)', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _app(tester, locale: const Locale('en'));
+    final bar = tester.getRect(find.byKey(const Key('bottom-bar')));
+    final button = tester.getRect(find.byKey(const Key('connect')));
+    // The bottom bar uses 4 px inner padding; Connect must sit flush against its right edge.
+    expect(bar.right - button.right, closeTo(4.0, 1.0));
+  });
+
+  testWidgets('the Connect button aligns right on a narrow screen in French (#480)', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await _app(tester, locale: const Locale('fr'));
+    final bar = tester.getRect(find.byKey(const Key('bottom-bar')));
+    final button = tester.getRect(find.byKey(const Key('connect')));
+    expect(bar.right - button.right, closeTo(4.0, 1.0));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('closing the window stops the core first: else its reader keeps the process alive', (tester) async {
     final core = _StopCore();
     await _app(tester, fake: core);
