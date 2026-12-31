@@ -75,7 +75,7 @@ class MedxferService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val b = Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setSmallIcon(R.drawable.ic_stat_medxfer)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setContentIntent(open)
