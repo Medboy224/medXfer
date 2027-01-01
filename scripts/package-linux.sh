@@ -92,7 +92,7 @@ if command -v dpkg-deb >/dev/null && [ -s "$stage/pkgs" ]; then
   install -m 644 "$root/app/assets/icon/medxfer-icon.svg" \
     "$deb_root/usr/share/icons/hicolor/scalable/apps/com.exansial.medxfer.svg"
   installed_kb=$(du -sk "$deb_root/opt" "$deb_root/usr" | awk '{s += $1} END {print s}')
-  deb_depends=$(paste -sd ', ' "$stage/pkgs")
+  deb_depends=$(awk 'NR > 1 { printf ", " } { printf "%s", $0 }' "$stage/pkgs")
   cat > "$deb_root/DEBIAN/control" <<EOF
 Package: medxfer
 Version: $version
