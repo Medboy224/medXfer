@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=medXfer
+GenericName=Encrypted Local File Transfer
+GenericName[fr]=Transfert de fichiers local chiffré
+Comment=Fast encrypted peer-to-peer file transfer over your local network
+Comment[fr]=Transfert rapide et chiffré de fichiers sur le réseau local, sans serveur
+Exec=/opt/medxfer/medxfer %U
+Icon=com.exansial.medxfer
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+StartupWMClass=com.exansial.medxfer

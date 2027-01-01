@@ -56,7 +56,8 @@ deps="$stage/$name/DEPENDANCES.txt"
       done < "$stage/libs" | cut -d: -f1
       # The OpenGL loaded at launch, and Mesa's drivers (software rendering without a GPU).
       printf '%s\n' libegl1 libgl1 libgles2 libgl1-mesa-dri
-    } | sort -u | sed 's/^/  /'
+    } | sort -u > "$stage/pkgs"
+    sed 's/^/  /' "$stage/pkgs"
   fi
   # Videos and songs (WP-8.2b, D8): the system's libmpv, never in the package. Not among the
   # packages above: medXfer starts without it (app/linux/mpv_relay), which the fresh test checks.
@@ -73,3 +74,43 @@ tar --owner=0 --group=0 --numeric-owner -C "$stage" -czf "$out/$name.tar.gz" "$n
 ls -l "$out/$name.tar.gz"
 sha256sum "$out/$name.tar.gz"
 cat "$deps"
+
+# Debian / Ubuntu / Zorin .deb package (plan J8, WP-8.8, decision D5): installs under /opt/medxfer
+# with desktop launcher, V4 icons, and Recommends on system libmpv (decision D8).
+if command -v dpkg-deb >/dev/null && [ -s "$stage/pkgs" ]; then
+  deb_root="$stage/deb"
+  mkdir -p "$deb_root/DEBIAN" "$deb_root/opt" "$deb_root/usr/bin" \
+    "$deb_root/usr/share/applications" \
+    "$deb_root/usr/share/icons/hicolor/256x256/apps" \
+    "$deb_root/usr/share/icons/hicolor/scalable/apps"
+  cp -a "$bundle" "$deb_root/opt/medxfer"
+  ln -s /opt/medxfer/medxfer "$deb_root/usr/bin/medxfer"
+  install -m 644 "$root/packaging/linux/com.exansial.medxfer.desktop" \
+    "$deb_root/usr/share/applications/com.exansial.medxfer.desktop"
+  install -m 644 "$root/app/assets/icon/medxfer-icon-256.png" \
+    "$deb_root/usr/share/icons/hicolor/256x256/apps/com.exansial.medxfer.png"
+  install -m 644 "$root/app/assets/icon/medxfer-icon.svg" \
+    "$deb_root/usr/share/icons/hicolor/scalable/apps/com.exansial.medxfer.svg"
+  installed_kb=$(du -sk "$deb_root/opt" "$deb_root/usr" | awk '{s += $1} END {print s}')
+  deb_depends=$(awk 'NR > 1 { printf ", " } { printf "%s", $0 }' "$stage/pkgs")
+  cat > "$deb_root/DEBIAN/control" <<EOF
+Package: medxfer
+Version: $version
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: Exansial <Medboy224@users.noreply.github.com>
+Homepage: https://github.com/Medboy224/medXfer
+Installed-Size: $installed_kb
+Depends: $deb_depends
+Recommends: libmpv2 | libmpv1
+Description: Encrypted peer-to-peer local file transfer
+ medXfer transfers files directly between devices on the same local network
+ with mutual TLS 1.3 encryption and no server.
+EOF
+  chmod 755 "$deb_root/DEBIAN"
+  chmod 644 "$deb_root/DEBIAN/control"
+  dpkg-deb --root-owner-group --build "$deb_root" "$out/$name.deb"
+  ls -l "$out/$name.deb"
+  sha256sum "$out/$name.deb"
+fi
