@@ -196,13 +196,18 @@ class MainActivity : FlutterActivity() {
                     "groupStop" -> p2p.stop { result.success(null) }
                     "groupAlive" -> p2p.alive { result.success(it) }
                     "otherWifi" -> result.success(p2p.otherWifi())
-                    "hotspotJoin" -> join.join(
-                        call.argument<String>("ssid") ?: "",
-                        call.argument<String>("passphrase") ?: "",
-                        call.argument<Int>("security") ?: 1,
-                        call.argument<String>("band"),
-                    ) { info, err ->
-                        if (err != null) result.error(if (err == WifiJoin.WIFI_OFF || err == WifiJoin.NO_BAND) err else "join", err, null) else result.success(info)
+                    "hotspotJoin" -> {
+                        val ssid = call.argument<String>("ssid") ?: ""
+                        val passphrase = call.argument<String>("passphrase") ?: ""
+                        val security = call.argument<Int>("security") ?: 1
+                        val band = call.argument<String>("band")
+                        val finishJoin: (Map<String, Any?>?, String?) -> Unit = { info, err ->
+                            if (err != null) result.error(if (err == WifiJoin.WIFI_OFF || err == WifiJoin.NO_BAND) err else "join", err, null) else result.success(info)
+                        }
+                        // Remove any lingering medXfer P2P group (192.168.49.1) before joining another.
+                        p2p.clearOurs {
+                            join.join(ssid, passphrase, security, band, finishJoin)
+                        }
                     }
                     "openWifiPanel" -> openWifiPanel(call.argument<Boolean>("always") == true) { result.success(it) }
                     // While a transfer runs (#256): the screen gone off, the network that carried

@@ -43,18 +43,27 @@ fun main(args: Array<String>) {
     check(shouldHandleNetworkLoss("net-A", "net-A") && shouldHandleNetworkLoss(null, "net-A"),
         "TestWifiLossActiveOrUnset", "active or unset joined network must handle onLost")
 
-    // 3. H-19 / M-19 wiring checks across the Android network classes.
+    // 3. Only medXfer-owned Wi-Fi Direct groups may be cleared before joining another network.
+    check(isMedxferP2pGroup(true, "DIRECT-GS-medXfer"), "TestIsMedxferP2pGroupOwn", "owner of DIRECT-*-medXfer must match")
+    check(!isMedxferP2pGroup(false, "DIRECT-GS-medXfer"), "TestIsMedxferP2pGroupClient", "non-owner must not match")
+    check(!isMedxferP2pGroup(true, "DIRECT-5Y-Galaxy A57"), "TestIsMedxferP2pGroupOtherApp", "another app's group must not match")
+    check(!isMedxferP2pGroup(true, null) && !isMedxferP2pGroup(true, ""), "TestIsMedxferP2pGroupBlank", "null or blank name must not match")
+
+    // 4. H-19 / M-19 wiring checks across the Android network classes.
     val ktDir = kotlinMainDir(args)
     val hotspotKt = File(ktDir, "LocalHotspot.kt").readText()
     val wifiJoinKt = File(ktDir, "WifiJoin.kt").readText()
     val p2pKt = File(ktDir, "WifiDirectGroup.kt").readText()
     val networkKt = File(ktDir, "Network.kt").readText()
+    val mainActivityKt = File(ktDir, "MainActivity.kt").readText()
     check(hotspotKt.contains("HotspotState") && hotspotKt.contains("fun close()"),
         "TestHotspotWiring", "LocalHotspot must use HotspotState and expose close()")
     check(wifiJoinKt.contains("shouldHandleNetworkLoss") && wifiJoinKt.contains("fun close()"),
         "TestWifiJoinWiring", "WifiJoin must use shouldHandleNetworkLoss and expose close()")
-    check(p2pKt.contains("fun close()") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
-        "TestP2pAndNetworkClose", "WifiDirectGroup and Network must expose close/unwatch cleanup")
+    check(p2pKt.contains("fun close()") && p2pKt.contains("fun clearOurs(") && p2pKt.contains("isMedxferP2pGroup") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
+        "TestP2pAndNetworkClose", "WifiDirectGroup and Network must expose close/clearOurs/unwatch cleanup")
+    check(mainActivityKt.contains("p2p.clearOurs"),
+        "TestMainActivityClearsP2pBeforeJoin", "MainActivity hotspotJoin must clear any lingering medXfer P2P group")
 
     if (failures == 0) {
         println("ALL PASSED (AndroidNetworkStateTest)")

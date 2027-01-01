@@ -36,3 +36,7 @@ class HotspotState<R : Any> {
 
 /** Ignores stale ConnectivityManager.onLost callbacks once a newer network is joined (M-19). */
 fun shouldHandleNetworkLoss(joined: Any?, lost: Any?): Boolean = joined == null || joined == lost
+
+/** Whether a Wi-Fi Direct group belongs to medXfer and may be torn down by it. */
+fun isMedxferP2pGroup(isGroupOwner: Boolean, networkName: String?): Boolean =
+    isGroupOwner && networkName?.endsWith("-medXfer") == true

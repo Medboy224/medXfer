@@ -840,8 +840,14 @@ class Connection extends ChangeNotifier {
   Future<void> pairLink(PairLink link) async {
     final n = link.network;
     var joined = false;
+    final usable = n != null && link.usableAt(DateTime.now());
+    // Stop any own hotspot before joining another device's network: Android Wi-Fi Direct groups
+    // share 192.168.49.1 (Windows: 192.168.137.1), where local routing beats network binding.
+    if (usable && (_myHotspot != null || _wantHotspot || _hotspotCallInFlight)) {
+      await stopHotspot();
+    }
     // A link the core will refuse joins no network: the core still says why (M-22).
-    if (n != null && hotspot.canJoin && _joined?.ssid != n.ssid && link.usableAt(DateTime.now())) {
+    if (usable && hotspot.canJoin && _joined?.ssid != n.ssid) {
       _hotspotBusy = true;
       notifyListeners();
       try {
@@ -1041,6 +1047,7 @@ class Connection extends ChangeNotifier {
   /// system's settings). Whether it is joined.
   Future<bool> joinForBle(LinkNetwork n) async {
     if (!hotspot.canJoin) return false;
+    if (_myHotspot != null || _wantHotspot || _hotspotCallInFlight) await stopHotspot();
     if (_joined?.ssid == n.ssid) return true;
     _hotspotBusy = true;
     notifyListeners();
