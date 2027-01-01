@@ -157,8 +157,109 @@ jobs:
       - run: bash scripts/package-linux.sh dist
       - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.tar.gz ubuntu:22.04
       - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.tar.gz ubuntu:24.04
+      - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.deb ubuntu:22.04
+      - run: bash scripts/test-fresh-linux.sh dist/medxfer-*-linux-x64.deb ubuntu:24.04
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: medxfer-linux-x64
-          path: dist/medxfer-*-linux-x64.tar.gz
+          path: |
+            dist/medxfer-*-linux-x64.tar.gz
+            dist/medxfer-*-linux-x64.deb
+          retention-days: 14
+
+  # WP-8.8 (decisions D3, D4): Windows portable zip and Inno Setup installer, plus silent
+  # install/uninstall verification of the Windows Defender Firewall rule.
+  package-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: 3.47.6
+          channel: stable
+          cache: true
+      # llvm-mingw pinned by SHA-256 (lot C of the audit, H-21).
+      - name: Install llvm-mingw
+        shell: pwsh
+        env:
+          LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip
+          LLVM_MINGW_SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Join-Path $env:RUNNER_TEMP "llvm-mingw.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "llvm-mingw"
+          curl.exe -fsSL --retry 3 $env:LLVM_MINGW_URL -o $zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download llvm-mingw" }
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($got -ne $env:LLVM_MINGW_SHA256) {
+            throw "llvm-mingw SHA-256 mismatch: expected $($env:LLVM_MINGW_SHA256), got $got"
+          }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          tar.exe -xf $zip -C $dir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract llvm-mingw" }
+      - name: Build Windows portable zip and Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mingw = Join-Path $env:RUNNER_TEMP "llvm-mingw\llvm-mingw-20261215-ucrt-x86_64"
+          & scripts\package-windows.ps1 -OutDir dist -LlvmMingw $mingw -Installer
+      - name: Smoke test Inno Setup install, firewall rule, and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Get-Item dist\medxfer-*-windows-x64-setup.exe | Select-Object -First 1).FullName
+          $installDir = Join-Path $env:ProgramFiles "medXfer"
+          $installedExe = Join-Path $installDir "medxfer.exe"
+
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          foreach ($f in "medxfer.exe", "medxfer.dll", "flutter_windows.dll", "unins000.exe") {
+            if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
+          }
+
+          $rules = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
+            $af = $_ | Get-NetFirewallApplicationFilter
+            [Environment]::ExpandEnvironmentVariables($af.Program) -ieq $installedExe
+          })
+          if ($rules.Count -ne 1) { throw "Expected 1 firewall rule for $installedExe, found $($rules.Count)" }
+          $rule = $rules[0]
+          if ($rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or $rule.Enabled -ne 'True') {
+            throw "Unexpected firewall rule: Direction=$($rule.Direction) Action=$($rule.Action) Enabled=$($rule.Enabled)"
+          }
+          $profiles = "$($rule.Profile)"
+          if (($profiles -notmatch 'Private') -or ($profiles -notmatch 'Public')) {
+            throw "Firewall rule must cover Private and Public profiles, got: $profiles"
+          }
+          Write-Host "Verified install and firewall rule ($profiles) for $installedExe."
+
+          $unins = Join-Path $installDir "unins000.exe"
+          $u = Start-Process -FilePath $unins -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "Uninstaller exited with $($u.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline) {
+            $gone = -not (Test-Path $installedExe)
+            $rem = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
+              $af = $_ | Get-NetFirewallApplicationFilter
+              [Environment]::ExpandEnvironmentVariables($af.Program) -ieq $installedExe
+            })
+            if ($gone -and $rem.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path $installedExe) { throw "medxfer.exe remained after uninstall" }
+          $rem = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
+            $af = $_ | Get-NetFirewallApplicationFilter
+            [Environment]::ExpandEnvironmentVariables($af.Program) -ieq $installedExe
+          })
+          if ($rem.Count -ne 0) { throw "Firewall rule remained after uninstall" }
+          Write-Host "Verified clean uninstall and firewall rule removal."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: medxfer-windows-x64
+          path: |
+            dist/medxfer-*-windows-x64.zip
+            dist/medxfer-*-windows-x64-setup.exe
           retention-days: 14

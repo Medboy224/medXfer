@@ -28,6 +28,7 @@ static void my_application_activate(GApplication* application) {
   // GTK took the user's locale at its start (a decimal comma in French), and the app closed
   // as a video opened (Zorin 17, 25 November 2026). Numbers only; the rest stays the user's.
   setlocale(LC_NUMERIC, "C");
+  gtk_window_set_default_icon_name("com.exansial.medxfer");
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
