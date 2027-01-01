@@ -50,6 +50,7 @@ class Ble {
   // only if the user allows apps to control the radios (otherwise its settings open).
   winrt::fire_and_forget Enabled(std::function<void(bool on)> done);
   winrt::fire_and_forget TurnOn(std::function<void(bool on)> done);
+  void OpenSettings();
 
   // Advertises and answers ([advertise]), scans ([scan]); done gets an error code, or nothing.
   winrt::fire_and_forget Start(bool advertise, bool scan, Done done);

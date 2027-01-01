@@ -80,6 +80,8 @@ fun main(args: Array<String>) {
         "TestBleCatchesExceptions", "Ble must catch SecurityException and IllegalArgumentException")
     check(ble.contains("if (g !== gatt)") && ble.contains("runCatching { it.disconnect() }"),
         "TestBleGattGuards", "Client callbacks must check g === gatt and isolate disconnect/close")
+    check(ble.contains("server?.cancelConnection("),
+        "TestBleStopCancelsServerClients", "Ble.stop must cancel active GATT server connections (#342)")
 
     if (failures == 0) {
         println("ALL PASSED (BleStateTest)")

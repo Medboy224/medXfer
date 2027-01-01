@@ -566,5 +566,6 @@
   "aboutTechGo": "Go · cœur chiffré et transfert",
   "aboutTechFlutter": "Flutter · interface multiplateforme",
   "licensesComponents": "Composants open source ({count})",
-  "licenseCount": "{count, plural, =1{1 licence} other{{count} licences}}"
+  "licenseCount": "{count, plural, =1{1 licence} other{{count} licences}}",
+  "transferBluetooth24Hint": "Le Bluetooth peut ralentir un transfert en 2,4 GHz."
 }

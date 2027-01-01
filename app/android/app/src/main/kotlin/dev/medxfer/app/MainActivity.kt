@@ -102,6 +102,10 @@ class MainActivity : FlutterActivity() {
                 "permission" -> askBlePermission { result.success(it) }
                 "granted" -> result.success(blePermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED })
                 "turnOn" -> turnBluetoothOn { result.success(it) }
+                "openSettings" -> {
+                    runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                    result.success(null)
+                }
                 "start" -> ble.start(call.argument<Boolean>("advertise") == true, call.argument<Boolean>("scan") == true) { err ->
                     if (err != null) result.error(err, err, null) else result.success(null)
                 }

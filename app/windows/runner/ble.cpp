@@ -285,6 +285,10 @@ Windows::Foundation::IAsyncAction Ble::TurnOnAsync(std::function<void(bool on)> 
   done(on);
 }
 
+void Ble::OpenSettings() {
+  ShellExecuteW(nullptr, L"open", L"ms-settings:bluetooth", nullptr, nullptr, SW_SHOWNORMAL);
+}
+
 fire_and_forget Ble::Start(bool advertise, bool scan, Done done) {
   try {
     co_await StartAsync(advertise, scan, std::move(done));

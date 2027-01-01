@@ -1,13 +1,17 @@
 // The screens of WP-B.3 on the fake core: the incoming offer, the transfer screen with each
 // file's controls, sending from a desktop, and the History tab.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medxfer/app.dart';
 import 'package:medxfer/app_state.dart';
 import 'package:medxfer/core/core.dart';
 import 'package:medxfer/core/fake_core.dart';
+import 'package:medxfer/platform/ble.dart';
 import 'package:medxfer/platform/file_picker.dart';
 import 'package:medxfer/platform/folders.dart';
+import 'package:medxfer/platform/hotspot.dart';
 import 'package:medxfer/platform/storage.dart';
 import 'package:medxfer/settings.dart';
 import 'package:medxfer/transfer/history.dart';
@@ -61,9 +65,19 @@ Future<(FakeCore, AppState)> _app(
   FakeCore core, {
   FilePicker picker = const NoFilePicker(),
   ReceiveStorage storage = const NoReceiveStorage(),
+  Ble ble = const NoBle(),
+  Hotspot hotspot = const NoHotspot(),
 }) async {
   core.on('get_status', (_) => const FakeAnswer(replies: [CoreEvent('status', data: {'device_name': 'Galaxy A57'})]));
-  final state = AppState(core: core, folders: const _TestFolders(), filePicker: picker, storage: storage, history: MemoryHistoryStore());
+  final state = AppState(
+    core: core,
+    folders: const _TestFolders(),
+    filePicker: picker,
+    storage: storage,
+    ble: ble,
+    hotspot: hotspot,
+    history: MemoryHistoryStore(),
+  );
   tester.platformDispatcher.localesTestValue = [const Locale('fr')];
   addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   tester.view.physicalSize = const Size(1080, 2400);
@@ -445,4 +459,140 @@ void main() {
     await tester.pumpAndSettle();
     expect(core.calls.last.payload, {'accept': true, 'save_dir': '/storage/emulated/0/medXfer'});
   });
+
+  testWidgets('#342: 2.4 GHz transfer with Bluetooth on shows hint, opens settings, and hides when Bluetooth turns off', (tester) async {
+    final core = FakeCore()..on('set_network_info', (_) => const FakeAnswer());
+    final ble = _FakeBle(on: true);
+    final hotspot = _FakeBandHotspot(frequencyMhz: 2437);
+    final (_, state) = await _app(tester, core, ble: ble, hotspot: hotspot);
+    addTearDown(ble.dispose);
+
+    await state.connection.startHotspot();
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.49.168', 'device_name': 'TECNO BF6'}));
+    core.emit(const CoreEvent('file_offered', data: {'file_name': 'video.mp4', 'file_size': 100 * 1048576}));
+    core.emit(const CoreEvent('transfer_accepted', data: {}));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('bt-24-hint')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('bt-24-settings')));
+    await tester.pump();
+    expect(ble.settingsOpened, 1);
+
+    ble.setEnabled(false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bt-24-hint')), findsNothing);
+    await state.connection.stopHotspot();
+  });
+
+  testWidgets('#342: 5 GHz transfer with Bluetooth on never shows the 2.4 GHz hint', (tester) async {
+    final core = FakeCore()..on('set_network_info', (_) => const FakeAnswer());
+    final ble = _FakeBle(on: true);
+    final hotspot = _FakeBandHotspot(frequencyMhz: 5785);
+    final (_, state) = await _app(tester, core, ble: ble, hotspot: hotspot);
+    addTearDown(ble.dispose);
+
+    await state.connection.startHotspot();
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.49.20', 'device_name': 'PC'}));
+    core.emit(const CoreEvent('file_offered', data: {'file_name': 'video.mp4', 'file_size': 100 * 1048576}));
+    core.emit(const CoreEvent('transfer_accepted', data: {}));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('bt-24-hint')), findsNothing);
+    await state.connection.stopHotspot();
+  });
+
+  testWidgets('#342: shared LAN with unknown band shows Bluetooth hint only when slow, and dismisses cleanly', (tester) async {
+    final core = FakeCore();
+    final ble = _FakeBle(on: true);
+    final hotspot = _FakeBandHotspot(frequencyMhz: 0);
+    await _app(tester, core, ble: ble, hotspot: hotspot);
+    addTearDown(ble.dispose);
+
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'PC'}));
+    core.emit(const CoreEvent('file_offered', data: {'file_name': 'video.mp4', 'file_size': 100 * 1048576}));
+    core.emit(const CoreEvent('transfer_accepted', data: {}));
+    await tester.pumpAndSettle();
+
+    // Fast LAN transfer (5 GHz or Ethernet): no Bluetooth warning.
+    core.emit(const CoreEvent('transfer_progress', data: {'batch_bytes': 12 * 1048576, 'batch_total_bytes': 100 * 1048576, 'speed_mbps': 12.0}));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bt-24-hint')), findsNothing);
+
+    // Throttled transfer under 4 MB/s with Bluetooth on: show hint, allow dismiss.
+    core.emit(const CoreEvent('transfer_progress', data: {'batch_bytes': 15 * 1048576, 'batch_total_bytes': 100 * 1048576, 'speed_mbps': 1.5}));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bt-24-hint')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('bt-24-dismiss')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('bt-24-hint')), findsNothing);
+  });
+
+  testWidgets('#342: shared 2.4 GHz router detected via otherWifi shows Bluetooth hint immediately', (tester) async {
+    final core = FakeCore();
+    final ble = _FakeBle(on: true);
+    final hotspot = _FakeBandHotspot(frequencyMhz: 0, otherWifiMhz: 2412);
+    await _app(tester, core, ble: ble, hotspot: hotspot);
+    addTearDown(ble.dispose);
+
+    core.emit(const CoreEvent('paired', data: {'ip': '192.168.1.30', 'device_name': 'PC'}));
+    core.emit(const CoreEvent('file_offered', data: {'file_name': 'video.mp4', 'file_size': 100 * 1048576}));
+    core.emit(const CoreEvent('transfer_accepted', data: {}));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('bt-24-hint')), findsOneWidget);
+  });
+}
+
+class _FakeBle extends NoBle {
+  _FakeBle({required this.on});
+
+  bool on;
+  int settingsOpened = 0;
+  final _events = StreamController<BleEvent>.broadcast();
+
+  void setEnabled(bool enabled) {
+    on = enabled;
+    _events.add(BleRadioState(enabled: enabled));
+  }
+
+  void dispose() => unawaited(_events.close());
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<bool> enabled() async => on;
+
+  @override
+  Stream<BleEvent> get events => _events.stream;
+
+  @override
+  Future<void> openSettings() async => settingsOpened++;
+}
+
+class _FakeBandHotspot extends NoHotspot {
+  _FakeBandHotspot({required this.frequencyMhz, this.otherWifiMhz = 0});
+
+  final int frequencyMhz;
+  final int otherWifiMhz;
+
+  @override
+  bool get supported => true;
+
+  @override
+  Future<bool> permission() async => true;
+
+  @override
+  Future<HotspotInfo> start({bool fiveGhz = true}) async => HotspotInfo(
+        ssid: 'DIRECT-AA-medXfer',
+        passphrase: 'secret',
+        security: 1,
+        address: '192.168.49.1',
+        band: WifiBand.of(frequencyMhz),
+        frequency: frequencyMhz,
+      );
+
+  @override
+  Future<int> otherWifi() async => otherWifiMhz;
 }

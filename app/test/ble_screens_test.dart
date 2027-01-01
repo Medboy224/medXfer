@@ -53,6 +53,8 @@ class _Radio implements Ble {
   @override
   Future<bool> turnOn() async => on = true;
   @override
+  Future<void> openSettings() async {}
+  @override
   Future<void> start({bool advertise = true, bool scan = true}) async {
     if (advertise && !canAdvertise) throw PlatformException(code: 'no_advertiser');
     started = true;

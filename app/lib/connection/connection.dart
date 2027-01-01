@@ -362,6 +362,15 @@ class Connection extends ChangeNotifier {
   /// This device is on another's network, joined by its QR code, or joining it again (J6c).
   bool get joining => _joined != null;
 
+  /// Wi-Fi band of the active transfer link when created or joined by medXfer, or null on a LAN.
+  WifiBand? get transferBand {
+    final mine = _myHotspot;
+    if (mine != null) return mine.band ?? WifiBand.ghz24;
+    final joined = _joined;
+    if (joined != null) return WifiBand.of(_joinedMhz) ?? joined.band;
+    return null;
+  }
+
   /// The last session ended by its grace period running out: lost, not ended (J6c). The other
   /// device may come back.
   bool get lastEndTimedOut => _lastEndTimedOut;
