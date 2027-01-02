@@ -80,19 +80,35 @@ fun main(args: Array<String>) {
     check(localHotspotErrorCode("failed:no_channel") == "hotspot",
         "TestLocalHotspotErrGeneric", "other errors map to generic hotspot code")
 
-    // 5. H-19 / M-19 / #500 wiring checks across the Android network classes.
+    // 5. #500 no_address: hotspot & Wi-Fi Direct IPv4 resolution across OEM interfaces and fallbacks.
+    check(isHotspotInterfaceName("swlan0") && isHotspotInterfaceName("ap_br_wlan0") && isHotspotInterfaceName("sap0") && isHotspotInterfaceName("uap0") && isHotspotInterfaceName("wlan1") && !isHotspotInterfaceName("wlan0") && !isHotspotInterfaceName("rmnet0"),
+        "TestIsHotspotInterfaceName", "OEM SoftAP interface names must be recognized")
+    check(pickHotspotAddress(mapOf("10.0.0.2" to "rmnet0", "192.168.43.1" to "sap0"), setOf("10.0.0.2"), wifiEnabled = true) == "192.168.43.1",
+        "TestPickHotspotFreshOemAp", "fresh OEM SoftAP interface must be picked")
+    check(pickHotspotAddress(mapOf("192.168.43.1" to "wlan0"), setOf("192.168.43.1"), wifiEnabled = false) == "192.168.43.1",
+        "TestPickHotspotReusedWlan0WifiOff", "reused wlan0 hotspot IP with Wi-Fi STA off must still be picked")
+    check(pickHotspotAddress(mapOf("192.168.1.20" to "wlan0"), setOf("192.168.1.20"), wifiEnabled = true) == null,
+        "TestPickHotspotDoesNotPickRouterWlan0", "must not confuse existing router wlan0 IP with hotspot when Wi-Fi is on")
+    check(pickHotspotAddress(mapOf("10.0.0.2" to "rmnet0"), setOf("10.0.0.2"), wifiEnabled = true, canBind = { it == "192.168.43.1" }) == "192.168.43.1",
+        "TestPickHotspotBindProbeFallback", "bind probe recovers 192.168.43.1 when interface enumeration is restricted")
+    check(pickP2pAddress("p2p0", mapOf("192.168.49.1" to "p2p-wlan0-0"), canBind = { false }) == "192.168.49.1",
+        "TestPickP2pByPrefixFallback", "p2p-* interface fallback when g.interface has no IPv4")
+    check(pickP2pAddress(null, emptyMap(), canBind = { it == "192.168.49.1" }) == "192.168.49.1",
+        "TestPickP2pBindProbeFallback", "bind probe recovers 192.168.49.1 when p2p enumeration is hidden")
+
+    // 6. H-19 / M-19 / #500 wiring checks across the Android network classes.
     val ktDir = kotlinMainDir(args)
     val hotspotKt = File(ktDir, "LocalHotspot.kt").readText()
     val wifiJoinKt = File(ktDir, "WifiJoin.kt").readText()
     val p2pKt = File(ktDir, "WifiDirectGroup.kt").readText()
     val networkKt = File(ktDir, "Network.kt").readText()
     val mainActivityKt = File(ktDir, "MainActivity.kt").readText()
-    check(hotspotKt.contains("HotspotState") && hotspotKt.contains("fun close()") && hotspotKt.contains("shouldFailFastLocationOff"),
-        "TestHotspotWiring", "LocalHotspot must use HotspotState, expose close(), and detect location_off")
+    check(hotspotKt.contains("HotspotState") && hotspotKt.contains("fun close()") && hotspotKt.contains("shouldFailFastLocationOff") && hotspotKt.contains("pickHotspotAddress"),
+        "TestHotspotWiring", "LocalHotspot must use HotspotState, expose close(), detect location_off, and use pickHotspotAddress")
     check(wifiJoinKt.contains("shouldHandleNetworkLoss") && wifiJoinKt.contains("fun close()"),
         "TestWifiJoinWiring", "WifiJoin must use shouldHandleNetworkLoss and expose close()")
-    check(p2pKt.contains("fun close()") && p2pKt.contains("fun clearOurs(") && p2pKt.contains("isMedxferP2pGroup") && p2pKt.contains("p2pBandSequence") && p2pKt.contains("shouldFallbackP2pBand") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
-        "TestP2pAndNetworkClose", "WifiDirectGroup must use p2pBandSequence/shouldFallbackP2pBand and expose cleanup")
+    check(p2pKt.contains("fun close()") && p2pKt.contains("fun clearOurs(") && p2pKt.contains("isMedxferP2pGroup") && p2pKt.contains("p2pBandSequence") && p2pKt.contains("shouldFallbackP2pBand") && p2pKt.contains("pickP2pAddress") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
+        "TestP2pAndNetworkClose", "WifiDirectGroup must use p2pBandSequence/shouldFallbackP2pBand/pickP2pAddress and expose cleanup")
     check(mainActivityKt.contains("p2p.clearOurs") && mainActivityKt.contains("localHotspotErrorCode"),
         "TestMainActivityClearsP2pBeforeJoin", "MainActivity must clear lingering P2P group and emit structured hotspot error codes")
 

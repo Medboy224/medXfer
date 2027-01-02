@@ -1435,7 +1435,26 @@ void main() {
       expect(stopIdx, greaterThanOrEqualTo(0));
       expect(joinIdx, greaterThan(stopIdx));
     });
+
+    test('#500: pushNetwork synthesizes the hotspot interface when Android network enumeration omits it', () async {
+      final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+      final net = _EmptyAndroidNetwork();
+      final h = _FakeHotspot();
+      final c = Connection(core, network: net, hotspot: h);
+      addTearDown(c.dispose);
+
+      await c.startHotspot();
+      final pushed = core.calls.where((call) => call.action == 'set_network_info').last.payload;
+      final ifaces = pushed['interfaces'] as List<Object?>;
+      expect(ifaces, hasLength(1));
+      expect((ifaces.single as Map<Object?, Object?>)['addrs'], ['10.46.56.232/24']);
+    });
   });
+}
+
+class _EmptyAndroidNetwork extends _AndroidNetwork {
+  @override
+  Future<List<NetInterface>?> interfaces() async => const [];
 }
 
 /// A hotspot whose start (and optionally permission) waits for a Completer, to test cancellation.

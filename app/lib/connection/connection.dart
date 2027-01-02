@@ -574,12 +574,12 @@ class Connection extends ChangeNotifier {
       }
       return;
     }
-    if (interfaces.isEmpty) return;
     final ap = _myHotspot?.address;
     if (ap != null && ap.isNotEmpty) {
       final only = [for (final i in interfaces) if (i.addrs.any((a) => a.split('/').first == ap)) i];
-      if (only.isNotEmpty) interfaces = only;
+      interfaces = only.isNotEmpty ? only : [NetInterface(name: 'ap', addrs: ['$ap/24'])];
     }
+    if (interfaces.isEmpty) return;
     // A network joined by a QR code: the core's own sockets go through it (pkg/netbind, J6c);
     // asked each time, its handle changes when it is joined again after a loss.
     final joined = _joined != null ? await hotspot.joinedNetwork() : 0;

@@ -422,6 +422,27 @@ void main() {
         );
       }
     });
+
+    test('#500: missing local hotspot IPv4 throws structured no_address code', () async {
+      const noAddrLocal = MethodChannel('test/android-hotspot-no-addr-local');
+      final log = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(noAddrLocal, (call) async {
+        log.add(call.method);
+        return switch (call.method) {
+          'groupStart' => throw PlatformException(code: 'group', message: 'failed:error'),
+          'hotspotStart' => {'ssid': 'AndroidShare_1732', 'passphrase': 'secret', 'security': 2, 'address': null},
+          _ => null,
+        };
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(noAddrLocal, null));
+
+      final h = AndroidHotspot(channel: noAddrLocal);
+      await expectLater(
+        h.start(),
+        throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'no_address').having((e) => e.message, 'message', 'no_address')),
+      );
+      expect(log, ['groupStart', 'hotspotStart', 'hotspotStop']);
+    });
   });
 
   test('WP-D.4: the band of a frequency', () {

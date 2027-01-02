@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Fixed
-- **Android hotspot creation & error guidance (#500)**: added Wi-Fi Direct band fallback (5 GHz -> 2.4 GHz -> auto) and proper `removeGroup` synchronization before falling back to `LocalOnlyHotspot`, fail-fast detection when system location is off on Android < 13, and accurate FR/EN error notices matching the real failure cause instead of always blaming the system hotspot.
+- **Android hotspot creation, `no_address` & error guidance (#500)**: added Wi-Fi Direct band fallback (`5 GHz -> 2.4 GHz -> auto`) and `removeGroup` synchronization before `LocalOnlyHotspot`, broadened SoftAP/P2P IPv4 discovery (OEM interface names, `ConnectivityManager`, longer wait window, kernel bind probe, and `pushNetwork` synthesis) to fix `no_address` failures, fail-fast `location_off` detection on Android < 13, and accurate FR/EN error notices matching the real failure cause.
 
 ## [0.9.0-beta] - 2027-01-02
 

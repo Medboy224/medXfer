@@ -94,6 +94,7 @@ class _ConnectionPromptsState extends State<ConnectionPrompts> {
       HotspotFailed(code: 'location_off') => l.noticeHotspotLocationOff,
       HotspotFailed(code: 'tethering_disallowed') => l.noticeHotspotTetheringDisallowed,
       HotspotFailed(code: 'incompatible_mode') => l.noticeHotspotIncompatible,
+      HotspotFailed(code: 'no_address') => l.noticeHotspotNoAddress,
       HotspotFailed(:final reason) => l.noticeHotspotFailed(reason),
       HotspotLost() => l.noticeHotspotLost,
       HotspotSlowed(:final already) => already ? l.noticeHotspotOtherWifi : l.noticeHotspotSlowed,

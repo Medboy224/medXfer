@@ -132,7 +132,7 @@ class WifiDirectGroup(context: Context) {
                     }
                     running = true
                     // The group, its frequency and address come a moment after.
-                    main.postDelayed({ if (gen == generation) describe(tries = 8, gen = gen, bands = bands, idx = idx) }, 1500)
+                    main.postDelayed({ if (gen == generation) describe(tries = 14, gen = gen, bands = bands, idx = idx) }, 800)
                 }
 
                 override fun onFailure(reason: Int) {
@@ -330,10 +330,23 @@ class WifiDirectGroup(context: Context) {
                     return@requestGroupInfo failOrFallback(m, ch, bands, idx, gen, "failed:no_group")
                 }
                 // The group's address comes from Android's address server, a moment after the group.
-                val address = runCatching {
-                    g.`interface`?.let { NetworkInterface.getByName(it) }?.inetAddresses?.toList()
-                        ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
-                }.getOrNull()
+                val candidates = linkedMapOf<String, String>().apply {
+                    g.`interface`?.let { iface ->
+                        runCatching {
+                            NetworkInterface.getByName(iface)?.inetAddresses?.toList()
+                                ?.filterIsInstance<Inet4Address>()?.forEach { addr ->
+                                    if (!addr.isLoopbackAddress) addr.hostAddress?.let { put(it, iface) }
+                                }
+                        }
+                    }
+                    putAll(LocalHotspot.ipv4Addresses())
+                    putAll(LocalHotspot.connectivityIpv4Addresses(cm))
+                }
+                val address = pickP2pAddress(
+                    groupInterface = g.`interface`,
+                    current = candidates,
+                    canBind = { ip -> tries <= 6 && LocalHotspot.canBindLocalIpv4(ip) },
+                )
                 if (address == null && tries > 1) return@requestGroupInfo again()
                 if (address == null) {
                     return@requestGroupInfo failOrFallback(m, ch, bands, idx, gen, "failed:no_address")

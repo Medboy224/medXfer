@@ -614,6 +614,12 @@ void main() {
     expect(find.textContaining('profil d\'appareil'), findsOneWidget);
     expect(state.connection.cannotCreate, isTrue);
 
+    h.error = PlatformException(code: 'no_address', message: 'no_address');
+    await state.connection.startHotspot();
+    await tester.pump();
+    expect(find.textContaining('adresse IP'), findsOneWidget);
+    expect(find.textContaining('Coupez le point d\'accès du système'), findsNothing);
+
     h.error = PlatformException(code: 'hotspot', message: 'failed:no_channel');
     await state.connection.startHotspot();
     await tester.pump();
