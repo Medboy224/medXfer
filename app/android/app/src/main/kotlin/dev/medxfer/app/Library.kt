@@ -838,7 +838,11 @@ class Library(private val activity: Activity) {
             val path = f["path"] as? String ?: return@mapNotNull null
             val name = f["name"] as? String ?: File(path).name
             try {
-                val pfd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+                val pfd = if (path.startsWith("content://")) {
+                    activity.contentResolver.openFileDescriptor(Uri.parse(path), "r") ?: return@mapNotNull null
+                } else {
+                    ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+                }
                 mapOf("fd" to pfd.detachFd(), "name" to name)
             } catch (e: Exception) {
                 null

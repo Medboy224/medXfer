@@ -15,6 +15,7 @@ import 'features/home/home_screen.dart';
 import 'l10n/app_localizations.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'transfer/transfers.dart' show Stage;
 
 /// Gives the screens the shared state and the settings.
 class AppScope extends InheritedWidget {
@@ -51,6 +52,7 @@ class _MedxferAppState extends State<MedxferApp> {
   AppSettings get settings => widget.settings;
 
   late final AppLifecycleListener _lifecycle;
+  int _seenShareSeq = 0;
 
   @override
   void initState() {
@@ -62,10 +64,33 @@ class _MedxferAppState extends State<MedxferApp> {
         return AppExitResponse.exit;
       },
     );
+    state.sharedNotice.addListener(_onSharedNotice);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSharedNotice());
+  }
+
+  void _onSharedNotice() {
+    if (!mounted) return;
+    final notice = state.sharedNotice.value;
+    if (notice.seq <= _seenShareSeq || notice.count <= 0) return;
+    final ctx = _navigator.currentContext;
+    if (ctx == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _onSharedNotice());
+      return;
+    }
+    _seenShareSeq = notice.seq;
+    final active = state.transfers.active;
+    if (!state.desktop && (active == null || active.stage == Stage.done)) {
+      _navigator.currentState?.popUntil((r) => r.isFirst);
+    }
+    final l = AppLocalizations.of(ctx);
+    _messenger.currentState
+      ?..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(l.sharedReadyToSend(notice.count))));
   }
 
   @override
   void dispose() {
+    state.sharedNotice.removeListener(_onSharedNotice);
     _lifecycle.dispose();
     super.dispose();
   }

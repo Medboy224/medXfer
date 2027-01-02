@@ -46,6 +46,8 @@ class _DesktopHomeState extends State<DesktopHome> {
   Timer? _stopLater; // this computer's network, kept after a session lost (J6c)
 
   late final _ws = AppScope.of(context, listen: false).state.webShare;
+  late final _sharedNotice = AppScope.of(context, listen: false).state.sharedNotice;
+  int _seenShareSeq = 0;
 
   /// The selection sent to a browser (the Accueil's button): its page shown.
   void _browserWanted() {
@@ -54,12 +56,24 @@ class _DesktopHomeState extends State<DesktopHome> {
     _ws.shown();
   }
 
+  /// Files handed to medXfer via OS shell: switch back to Home so the basket is visible (#489).
+  void _onSharedNotice() {
+    final notice = _sharedNotice.value;
+    if (!mounted || notice.seq <= _seenShareSeq || notice.count <= 0) return;
+    _seenShareSeq = notice.seq;
+    if (_page != DesktopPage.home) setState(() => _page = DesktopPage.home);
+  }
+
   @override
   void initState() {
     super.initState();
     _c.addListener(_changed);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _ws.addListener(_browserWanted);
+      if (mounted) {
+        _ws.addListener(_browserWanted);
+        _sharedNotice.addListener(_onSharedNotice);
+        _onSharedNotice();
+      }
     });
     // After the first frame: the model tells its listeners at once, and the home builds now.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -79,6 +93,7 @@ class _DesktopHomeState extends State<DesktopHome> {
     _stopLater?.cancel();
     _c.removeListener(_changed);
     _ws.removeListener(_browserWanted);
+    _sharedNotice.removeListener(_onSharedNotice);
     // Not during the unmount: the model tells its listeners, and the tree is locked now.
     scheduleMicrotask(() => unawaited(_c.closeConnect()));
     super.dispose();

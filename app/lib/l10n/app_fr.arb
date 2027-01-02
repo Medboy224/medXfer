@@ -567,5 +567,6 @@
   "aboutTechFlutter": "Flutter · interface multiplateforme",
   "licensesComponents": "Composants open source ({count})",
   "licenseCount": "{count, plural, =1{1 licence} other{{count} licences}}",
-  "transferBluetooth24Hint": "Le Bluetooth peut ralentir un transfert en 2,4 GHz."
+  "transferBluetooth24Hint": "Le Bluetooth peut ralentir un transfert en 2,4 GHz.",
+  "sharedReadyToSend": "{count, plural, =1{1 élément prêt à envoyer} other{{count} éléments prêts à envoyer}}"
 }

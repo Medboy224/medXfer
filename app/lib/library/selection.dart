@@ -108,8 +108,8 @@ class Selection extends ChangeNotifier {
   SendPlan plan({bool byPath = false}) {
     if (byPath) return ByPath([for (final p in _items.values) p.path]);
     final folders = _items.values.any((p) => p.kind == PickKind.folder);
-    final apps = _items.values.any((p) => p.kind == PickKind.app);
-    if (folders && apps) return const Mixed();
+    final descriptorOnly = _items.values.any((p) => p.kind == PickKind.app || p.path.startsWith('content://'));
+    if (folders && descriptorOnly) return const Mixed();
     if (folders) return ByPath([for (final p in _items.values) p.path]);
     return ByDescriptor([for (final p in _items.values) (path: p.path, name: p.name)]);
   }

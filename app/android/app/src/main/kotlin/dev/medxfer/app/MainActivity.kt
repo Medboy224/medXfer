@@ -6,10 +6,12 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
@@ -27,6 +29,8 @@ class MainActivity : FlutterActivity() {
     private val hotspot by hotspotLazy
     private var channel: MethodChannel? = null
     private var audioChannel: MethodChannel? = null
+    private var shareChannel: MethodChannel? = null
+    private val pendingShared = mutableListOf<Map<String, Any>>()
     // The joined network lost, then joined again: the core gets the new one (DISC-10, J6c).
     private val joinLazy = lazy { WifiJoin(this) { runOnUiThread { channel?.invokeMethod("networkChanged", null) } } }
     private val join by joinLazy
@@ -61,6 +65,18 @@ class MainActivity : FlutterActivity() {
         // Background audio playback service (#461): media notification, focus, headset unplug.
         val audioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.medxfer.app/audio")
         this.audioChannel = audioChannel
+        val shareChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.medxfer.app/share")
+        this.shareChannel = shareChannel
+        shareChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "takeInitial" -> {
+                    val items = pendingShared.toList()
+                    pendingShared.clear()
+                    result.success(items)
+                }
+                else -> result.notImplemented()
+            }
+        }
         AudioService.setCommandListener { action, pos ->
             runOnUiThread {
                 val args = if (pos != null) mapOf("action" to action, "positionMs" to pos) else mapOf("action" to action)
@@ -513,6 +529,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingProbe = intent
+        if (savedInstanceState == null) captureShareIntent(intent, pushToFlutter = false)
     }
 
     override fun onDestroy() {
@@ -529,6 +546,9 @@ class MainActivity : FlutterActivity() {
         AudioService.setCommandListener(null)
         audioChannel?.setMethodCallHandler(null)
         audioChannel = null
+        shareChannel?.setMethodCallHandler(null)
+        shareChannel = null
+        pendingShared.clear()
         bleChannel?.setMethodCallHandler(null)
         bleChannel = null
         if (bleLazy.isInitialized()) runCatching { ble.close() }
@@ -545,7 +565,62 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         pendingProbe = intent
+        captureShareIntent(intent, pushToFlutter = true)
+    }
+
+    private fun captureShareIntent(intent: Intent?, pushToFlutter: Boolean) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val raw = mutableListOf<String>()
+        if (action == Intent.ACTION_SEND) {
+            val stream = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (stream != null) raw.add(stream.toString())
+        } else {
+            val streams = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            streams?.forEach { if (it != null) raw.add(it.toString()) }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { raw.add(it.toString()) }
+            }
+        }
+        val uris = dedupeSharedUris(raw, packageName)
+        if (uris.isEmpty()) return
+        val items = uris.map { describeSharedUri(Uri.parse(it)) }
+        if (pushToFlutter && shareChannel != null) {
+            runOnUiThread { shareChannel?.invokeMethod("shared", items) }
+        } else {
+            pendingShared.addAll(items)
+        }
+    }
+
+    private fun describeSharedUri(uri: Uri): Map<String, Any> {
+        var displayName: String? = null
+        var size = 0L
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    if (!c.isNull(0)) displayName = c.getString(0)
+                    if (!c.isNull(1)) size = c.getLong(1).coerceAtLeast(0L)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val name = sanitizeSharedName(displayName ?: uri.lastPathSegment)
+        return mapOf("path" to uri.toString(), "name" to name, "size" to size)
     }
 
     // Once resumed: Android starts a local hotspot only for an app in the foreground.

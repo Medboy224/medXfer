@@ -684,5 +684,7 @@
   "@licensesComponents": {"placeholders": {"count": {"type": "int"}}},
   "licenseCount": "{count, plural, =1{1 license} other{{count} licenses}}",
   "@licenseCount": {"placeholders": {"count": {"type": "int"}}},
-  "transferBluetooth24Hint": "Bluetooth can slow down a 2.4 GHz transfer."
+  "transferBluetooth24Hint": "Bluetooth can slow down a 2.4 GHz transfer.",
+  "sharedReadyToSend": "{count, plural, =1{1 item ready to send} other{{count} items ready to send}}",
+  "@sharedReadyToSend": {"placeholders": {"count": {"type": "int"}}}
 }
