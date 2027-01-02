@@ -14,6 +14,12 @@ List<Pick> picksOfPaths(Iterable<String> paths) => [
     if (path.isNotEmpty) _pick(path),
 ];
 
+/// Same as [picksOfPaths], ignoring missing paths (e.g. stale CLI or shell arguments).
+List<Pick> existingPicksOfPaths(Iterable<String> paths) => [
+  for (final path in paths)
+    if (path.isNotEmpty && FileStat.statSync(path).type != FileSystemEntityType.notFound) _pick(path),
+];
+
 Pick _pick(String path) {
   final stat = FileStat.statSync(path);
   final folder = stat.type == FileSystemEntityType.directory;

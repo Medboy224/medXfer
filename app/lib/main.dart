@@ -20,6 +20,7 @@ import 'platform/cable.dart';
 import 'platform/file_picker.dart';
 import 'platform/firewall.dart';
 import 'platform/folders.dart';
+import 'platform/incoming_share.dart';
 import 'platform/library.dart';
 import 'platform/hotspot.dart';
 import 'platform/network.dart';
@@ -29,7 +30,7 @@ import 'platform/storage.dart';
 import 'platform/native_qr_scanner.dart';
 import 'settings.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   registerThirdPartyLicenses();
   if (sizeOf<IntPtr>() == 8) {
@@ -54,6 +55,7 @@ Future<void> main() async {
     firewall: systemFirewall(),
     qrScanner: systemQrScanner(),
     filePicker: systemFilePicker(),
+    incomingShare: systemIncomingShare(args),
     folderOpener: systemFolderOpener(),
     storage: systemReceiveStorage(),
     background: systemBackground(),

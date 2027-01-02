@@ -19,6 +19,7 @@ import 'connection/connection.dart';
 import 'connection/firewall_watch.dart';
 import 'background_keeper.dart';
 import 'dev/dev_tools.dart';
+import 'library/desktop_picks.dart';
 import 'library/explorer.dart';
 import 'library/selection.dart';
 import 'platform/audio_background.dart';
@@ -30,6 +31,7 @@ import 'core/core.dart';
 import 'platform/file_picker.dart';
 import 'platform/firewall.dart';
 import 'platform/folders.dart';
+import 'platform/incoming_share.dart';
 import 'platform/library.dart';
 import 'platform/hotspot.dart';
 import 'platform/network.dart';
@@ -56,6 +58,7 @@ class AppState extends ChangeNotifier {
     Firewall firewall = const NoFirewall(),
     this.qrScanner = const NoQrScanner(),
     this.filePicker = const NoFilePicker(),
+    this.incomingShare = const NoIncomingShare(),
     this.folderOpener = const NoFolderOpener(),
     this.storage = const NoReceiveStorage(),
     Background background = const NoBackground(),
@@ -229,7 +232,13 @@ class AppState extends ChangeNotifier {
 
   /// Files and folders chosen on a desktop; the received folder opened.
   final FilePicker filePicker;
+  final IncomingShare incomingShare;
   final FolderOpener folderOpener;
+
+  /// Emits whenever incoming shared files are added to [selection] (#489).
+  final ValueNotifier<({int seq, int count})> sharedNotice = ValueNotifier((seq: 0, count: 0));
+  StreamSubscription<List<SharedItem>>? _shareSub;
+  bool _shareStarted = false;
 
   /// Where received files go on Android, and the access to all files (WP-B.4).
   final ReceiveStorage storage;
@@ -247,6 +256,7 @@ class AppState extends ChangeNotifier {
 
   /// Starts the core and asks for its status.
   Future<void> start() async {
+    _startIncomingShare();
     _events ??= core.events.listen(_onEvent);
     try {
       final started = await core.start(
@@ -289,6 +299,38 @@ class AppState extends ChangeNotifier {
     await core.stop().timeout(wait, onTimeout: () {}).catchError((Object _) {});
   }
 
+  void _startIncomingShare() {
+    if (_shareStarted) return;
+    _shareStarted = true;
+    _shareSub = incomingShare.incoming.listen(addSharedItems);
+    unawaited(_drainInitialShare());
+  }
+
+  Future<void> _drainInitialShare() async {
+    try {
+      final initial = await incomingShare.takeInitial();
+      if (initial.isNotEmpty) addSharedItems(initial);
+    } catch (_) {
+      // Launch handoff must never block app startup.
+    }
+  }
+
+  /// Adds externally shared items into [selection] and raises [sharedNotice].
+  int addSharedItems(List<SharedItem> items) {
+    final picks = desktop
+        ? existingPicksOfPaths([for (final item in items) item.path])
+        : [
+            for (final item in items)
+              if (item.path.isNotEmpty)
+                Pick(path: item.path, name: item.name, size: item.size, kind: PickKind.file),
+          ];
+    if (picks.isEmpty) return 0;
+    selection.addAll(picks);
+    if (desktop) explorer.sizeFolders(selection);
+    sharedNotice.value = (seq: sharedNotice.value.seq + 1, count: picks.length);
+    return picks.length;
+  }
+
   void _fail(String error) {
     _status = CoreStatus.failed;
     _error = error;
@@ -324,6 +366,9 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _events?.cancel();
+    _shareSub?.cancel();
+    incomingShare.dispose();
+    sharedNotice.dispose();
     connection.removeListener(_watchHotspot);
     transfers.removeListener(_keepAwake);
     if (_awake) unawaited(awake.keep(false));
