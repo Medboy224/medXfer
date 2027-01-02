@@ -26,9 +26,12 @@
 
 ## Vérifications
 
+- [ ] Conforme à [VISION.md](VISION.md) (100 % local, libre, sans télémétrie, R1 à R5)
 - [ ] CI verte sur Windows, Linux et macOS
 - [ ] Aucun secret dans les journaux, les événements ou les erreurs (bible, chapitre 13)
 - [ ] Aucun nouveau `os.Remove` ou `Root.Remove` hors des fichiers créés par medXfer (`STO-09` à `STO-14`)
+- [ ] Entrée ajoutée dans `CHANGELOG.md` sous `[Unreleased]` si changement visible pour l'utilisateur
 - [ ] Bible ou plan à jour si une décision ou un statut a changé
 - [ ] Revue de sécurité faite si la PR touche `securechan`, `pairing`, `identity`, `webshare`, `safepath` ou `store`
+- [ ] Outils IA utilisés mentionnés le cas échéant, code relu et testé par l'auteur
 - [ ] Constats hors lot ouverts en issues, pas corrigés en passant

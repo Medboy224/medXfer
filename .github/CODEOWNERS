@@ -1,0 +1,21 @@
+# Default maintainer review ownership for medXfer (#496).
+# Every PR requires maintainer review; security-critical, storage, governance,
+# and CI workflow paths are listed explicitly for clarity.
+
+* @Medboy224
+
+# Governance & vision
+/VISION.md @Medboy224
+/AGENTS.md @Medboy224
+/CONTRIBUTING.md @Medboy224
+/SECURITY.md @Medboy224
+/.github/ @Medboy224
+
+# Security-critical & storage paths (mandatory security review)
+/pkg/pake/ @Medboy224
+/pkg/securechan/ @Medboy224
+/pkg/pairing/ @Medboy224
+/pkg/identity/ @Medboy224
+/pkg/webshare/ @Medboy224
+/pkg/engine/safepath.go @Medboy224
+/pkg/store/ @Medboy224
