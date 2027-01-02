@@ -24,8 +24,8 @@ medXfer transfers files and full folder trees directly between nearby devices ov
 | Platform | Requirements | Distribution |
 |---|---|---|
 | **Android** (`com.exansial.medxfer`) | Android 11+ (`arm64-v8a` & 32-bit `armeabi-v7a`) | Universal & split APKs on GitHub Releases (Google Play planned) |
-| **Windows** | Windows 10/11 (x64) | Portable `.zip` (Inno Setup installer in progress) |
-| **Linux** | x64, glibc ≥ 2.34 (Ubuntu 22.04+, Debian 12+, Zorin 17+) | `.tar.gz` (`.deb` planned) |
+| **Windows** | Windows 10/11 (x64) | Inno Setup installer (firewall + *Send to*) & portable `.zip` |
+| **Linux** | x64, glibc ≥ 2.34 (Ubuntu 22.04+, Debian 12+, Zorin 17+) | `.deb` package & portable `.tar.gz` |
 | **CLI (`xfer`)** | Go 1.25+ (Linux, Windows, macOS, Termux) | Build from source |
 
 *macOS and iOS apps are planned after `v1.0.0` (milestone J9).*
@@ -67,6 +67,8 @@ On Windows PowerShell, use `scripts\build-lib.ps1`, `scripts\stage-app-native.ps
 
 ## Documentation & Governance
 
+- Immutable vision & non-negotiable principles: [VISION.md](VISION.md)
+- AI assistant rules (single source of truth): [AGENTS.md](AGENTS.md)
 - Technical specification & requirements: [docs/medxfer-bible-technique-v8.md](docs/medxfer-bible-technique-v8.md) *(FR)*
 - Cryptographic review dossier (Gate G4): [docs/medxfer-g4-dossier-revue.md](docs/medxfer-g4-dossier-revue.md) *(FR)*
 - Security policy & vulnerability reporting: [SECURITY.md](SECURITY.md)

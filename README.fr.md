@@ -24,8 +24,8 @@ medXfer transfère des fichiers et des dossiers complets directement entre appar
 | Plateforme | Prérequis | Distribution |
 |---|---|---|
 | **Android** (`com.exansial.medxfer`) | Android 11+ (`arm64-v8a` et `armeabi-v7a` 32 bits) | APK universel et split sur GitHub Releases (Google Play prévu) |
-| **Windows** | Windows 10/11 (x64) | Archive portable `.zip` (installateur Inno Setup en préparation) |
-| **Linux** | x64, glibc ≥ 2,34 (Ubuntu 22.04+, Debian 12+, Zorin 17+) | `.tar.gz` (`.deb` prévu) |
+| **Windows** | Windows 10/11 (x64) | Installateur Inno Setup (pare-feu + *Envoyer vers*) et `.zip` portable |
+| **Linux** | x64, glibc ≥ 2,34 (Ubuntu 22.04+, Debian 12+, Zorin 17+) | Paquet `.deb` et `.tar.gz` portable |
 | **CLI (`xfer`)** | Go 1.25+ (Linux, Windows, macOS, Termux) | Compilation depuis les sources |
 
 *Les applications macOS et iOS sont prévues après la `v1.0.0` (jalon J9).*
@@ -67,6 +67,8 @@ Sous Windows (PowerShell), utilisez `scripts\build-lib.ps1`, `scripts\stage-app-
 
 ## Documentation et gouvernance
 
+- Vision immuable et principes non négociables : [VISION.md](VISION.md)
+- Règles pour les assistants IA (source unique) : [AGENTS.md](AGENTS.md)
 - Spécification technique et exigences : [docs/medxfer-bible-technique-v8.md](docs/medxfer-bible-technique-v8.md)
 - Dossier de revue cryptographique (Gate G4) : [docs/medxfer-g4-dossier-revue.md](docs/medxfer-g4-dossier-revue.md)
 - Politique de sécurité et signalement de failles : [SECURITY.md](SECURITY.md)

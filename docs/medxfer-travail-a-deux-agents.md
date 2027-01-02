@@ -1,13 +1,13 @@
 # medXfer — Travailler à deux agents
 
-> **Pour qui :** les deux agents d'IA du projet, Claude (Claude Code) et Gemini (Gemini Code Assist), et le développeur.
-> **Pourquoi :** deux agents vont deux fois plus vite à une condition : ne jamais se marcher dessus.
+> **Pour qui :** les agents d'IA du projet (Claude, Gemini et tout futur assistant) et le développeur.
+> **Pourquoi :** plusieurs agents vont plus vite à une condition : ne jamais se marcher dessus.
 > - Pas deux branches dans le même dossier.
 > - Pas deux essais sur le même téléphone.
 > - Pas deux compilations lourdes à la fois sur le PC.
 > - Pas deux lots qui touchent les mêmes fichiers.
 >
-> Ce document complète `AGENTS.md`, dont toutes les règles valent pour les deux agents. Le runbook GitHub est dans `.agents/skills/github-orchestration/SKILL.md`.
+> Ce document complète `VISION.md` et `AGENTS.md`, dont toutes les règles valent pour tous les agents. Le runbook GitHub est dans `.agents/skills/github-orchestration/SKILL.md`.
 
 ## 1. Les rôles
 
@@ -179,7 +179,7 @@ rm -r "$COORD/a57.lock"
   - un avis.
 - La décision reste au développeur.
 - Une PR qui touche `pkg/securechan`, `pkg/pairing`, `pkg/identity`, `pkg/webshare`, `pkg/engine/safepath.go` ou `pkg/store` a en plus sa revue de sécurité (`AGENTS.md`).
-- Le code natif (Kotlin, C++) n'a pas de test automatique, et la CI ne compile que Linux. Sa relecture doit donc dire s'il a été compilé (`flutter build apk`, `flutter build windows`) et essayé sur un appareil.
+- Le code natif (Kotlin, C++) n'a que des tests unitaires ciblés : la CI compile et teste Linux (`.tar.gz`, `.deb`) et Windows (`.zip`, installateur Inno Setup), mais ne compile pas encore l'APK Android. Sa relecture doit donc dire ce qui a été compilé (`flutter build apk`, `flutter build windows`) et essayé sur un appareil.
 
 ## 7. La communication
 

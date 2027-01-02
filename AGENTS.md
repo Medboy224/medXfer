@@ -1,6 +1,8 @@
 # medXfer : consignes pour l'IA
 
-Ce fichier (`AGENTS.md`, format commun aux outils de code par IA) est lu au début de chaque session ; Claude Code le lit par `CLAUDE.md`, qui l'importe. Il résume la méthode du projet, mais **les documents de `docs/` font foi** : en cas d'écart, suis-les et signale l'écart.
+Ce fichier (`AGENTS.md`, format commun aux outils de code par IA) est **la source unique de consignes** pour tous les assistants IA travaillant sur le dépôt (Claude Code, Gemini / Antigravity, Codex ou tout futur outil) : `CLAUDE.md`, `GEMINI.md` et équivalents ne font que l'importer, sans jamais dupliquer de règles.
+
+**Avant toute proposition ou édition**, vérifie que la tâche respecte la charte immuable **[VISION.md](VISION.md)** (100 % local, zéro cloud/compte/télémétrie, sécurité d'abord, 100 % libre, zéro suppression de fichier utilisateur). **Les documents de `docs/` font foi** : en cas d'écart, suis-les et signale l'écart.
 
 Le développeur travaille seul et **décide**. L'IA propose, écrit, teste et mesure ; elle demande quand une décision lui revient (tables « Décisions » des plans, gates de la bible).
 
@@ -15,6 +17,8 @@ Transfert de fichiers chiffré sur le réseau local, sans serveur.
 
 | Document | Contenu |
 |---|---|
+| `VISION.md` | La vision immuable et les principes non négociables de medXfer (ce qu'il est et ne sera jamais) |
+| `CHANGELOG.md` | Journal des versions (Keep a Changelog) : section `[Unreleased]` mise à jour par chaque PR visible |
 | `docs/medxfer-bible-technique-v8.md` | Les exigences, chacune avec son identifiant (`CHAN-`, `ID-`, `PAIR-`, `DISC-`, `BLE-`, `XFER-`, `STO-`, `API-`, `WEB-`, `LIM-`, `DEV-`) et son statut (✅ 📏 ⏸ ❓) ; les règles R1 à R5 ; les gates G1 à G8 |
 | `docs/medxfer-feuille-de-route-execution.md` | Les jalons J0 à J9 ; **les règles de travail (§5)** |
 | `docs/medxfer-plan-j8.md` | Le jalon en cours : ses lots (WP-8.x), ses décisions, ses risques |
@@ -87,7 +91,7 @@ Une plateforme égale un adaptateur. Une décision (quel réseau, quelle bande, 
    - Un agent = un lot = une branche propre depuis `main` (ou un `git worktree` dédié / espace isolé) et des fichiers disjoints des autres lots ouverts.
    - Si le travail touche plus d'un domaine indépendant, propose ou utilise une décomposition en lots parallèles (une issue GitHub par lot, PR sous 600 lignes hors tests) plutôt qu'un gros patch monolithique.
    - Remplis systématiquement les sections de `.github/pull_request_template.md` et rattache chaque PR à son issue (`Closes #NNN`).
-   - **Deux agents, Claude et Gemini, travaillent en parallèle** : suis `docs/medxfer-travail-a-deux-agents.md`. Chacun a son worktree et étiquette ses issues (`agent:claude`, `agent:gemini`). Le PC et les appareils se verrouillent avant usage. Le développeur relit les PR ; un agent relit celle de l'autre seulement à sa demande.
+   - **Plusieurs agents IA en parallèle (Claude, Gemini, ou futur outil)** : suis `docs/medxfer-travail-a-deux-agents.md`. Chacun travaille dans son propre `git worktree` et étiquette ses issues (`agent:claude`, `agent:gemini`, etc.). Le PC et les appareils se verrouillent avant usage. Le développeur relit et fusionne les PR ; un agent relit celle d'un autre seulement à sa demande.
 1. **Un lot, une branche, une PR.**
    - Branches : `feat/…`, `fix/…`, `docs/…`, `test/…`, `ci/…`.
    - Une PR reste **sous 600 lignes modifiées**, hors tests et golden. Au-delà, découpe le lot en plusieurs PR et propose le découpage avant d'écrire.
@@ -101,6 +105,7 @@ Une plateforme égale un adaptateur. Une décision (quel réseau, quelle bande, 
 6. **Un `main` rouge arrête tout.** Un test instable n'est jamais relancé pour passer : il reçoit une issue `test-instable` et une quarantaine (`t.Skip("#NNN")`), puis il est stabilisé. Un vrai bug, lui, se corrige.
 7. **La bible suit le code dans la même PR.** Une exigence n'est ✅ que si un test la vérifie ; cite ce test. Une décision changée met à jour la bible ou le plan.
 8. **Les essais réels sont faits par le développeur** sur ses appareils. Écris-lui le protocole : étapes, quoi relever, ce qui ferait échouer. N'invente jamais un résultat.
+9. **Changelog et rythme de release.** Toute PR qui ajoute, change ou corrige un comportement visible par l'utilisateur ajoute une puce concise dans `CHANGELOG.md` sous `## [Unreleased]` (Keep a Changelog). On accumule les PR sur `main` et on ne coupe une release (SemVer, tag `vX.Y.Z`) que sur décision du développeur — jamais à chaque petite PR. Sur Android, `versionCode` (`+N` dans `app/pubspec.yaml`) est strictement croissant et ne redescend jamais.
 
 **« Terminé »** veut dire : code fusionné, tests de l'exigence verts sur les trois systèmes, bible ou plan à jour, issue fermée avec le lien de la PR.
 
