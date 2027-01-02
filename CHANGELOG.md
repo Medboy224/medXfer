@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **BLE multi-device discovery (#498)**: prevented outbound BLE recognition starvation when 3+ devices are side by side by bounding the `servedQuiet` deferral per cycle, scheduling unrecognized peers fairly (fewest failures then round-robin), keeping in-flight recognitions from being evicted mid-exchange, and allowing a desktop to fall back for a second advertising phone while another phone is held.
+
 ## [0.9.0-beta] - 2027-01-02
 
 First public beta release for Android (`com.exansial.medxfer`), Windows (x64), Linux (x64), and CLI (`xfer`).
