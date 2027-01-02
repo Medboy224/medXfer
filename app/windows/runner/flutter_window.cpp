@@ -7,6 +7,7 @@
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "single_instance.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -280,6 +281,23 @@ bool FlutterWindow::OnCreate() {
       reply->NotImplemented();
     }
   });
+  // Single-instance shell handoff (lib/platform/incoming_share.dart, #490).
+  share_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "dev.medxfer.app/share",
+      &flutter::StandardMethodCodec::GetInstance());
+  share_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() == "takeInitial") {
+      share_ready_ = true;
+      flutter::EncodableList list;
+      for (const auto& path : pending_shared_paths_) {
+        list.push_back(flutter::EncodableValue(path));
+      }
+      pending_shared_paths_.clear();
+      result->Success(flutter::EncodableValue(std::move(list)));
+    } else {
+      result->NotImplemented();
+    }
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -300,6 +318,9 @@ void FlutterWindow::OnDestroy() {
   wifi_join_.Leave();
   ble_ = nullptr;
   ble_channel_ = nullptr;
+  share_channel_ = nullptr;
+  share_ready_ = false;
+  pending_shared_paths_.clear();
   SetThreadExecutionState(ES_CONTINUOUS);
   power_channel_ = nullptr;
   hotspot_channel_ = nullptr;
@@ -332,6 +353,34 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->engine()->ReloadSystemFonts();
       }
       break;
+    case WM_COPYDATA: {
+      const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (cds != nullptr &&
+          cds->dwData == static_cast<ULONG_PTR>(kCopyDataSharePathsMagic) &&
+          cds->cbData <= kMaxSharedPayloadBytes) {
+        if (::IsIconic(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+        ::ShowWindow(hwnd, SW_SHOW);
+        ::SetForegroundWindow(hwnd);
+        const auto paths = DecodeSharedPathsPayload(cds->lpData, cds->cbData);
+        if (!paths.empty()) {
+          if (share_ready_ && share_channel_) {
+            flutter::EncodableList list;
+            for (const auto& path : paths) {
+              list.push_back(flutter::EncodableValue(path));
+            }
+            share_channel_->InvokeMethod(
+                "shared", std::make_unique<flutter::EncodableValue>(std::move(list)));
+          } else {
+            for (const auto& path : paths) {
+              if (pending_shared_paths_.size() >= kMaxSharedPaths) break;
+              pending_shared_paths_.push_back(path);
+            }
+          }
+        }
+        return TRUE;
+      }
+      break;
+    }
     case WM_ENDSESSION:
       if (wparam) {
         hotspot_.Stop();

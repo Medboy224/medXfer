@@ -220,6 +220,8 @@ jobs:
           foreach ($f in "medxfer.exe", "medxfer.dll", "flutter_windows.dll", "unins000.exe") {
             if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
           }
+          $sendToLink = Join-Path $env:APPDATA "Microsoft\Windows\SendTo\medXfer.lnk"
+          if (-not (Test-Path $sendToLink)) { throw "Missing SendTo shortcut: $sendToLink" }
 
           $rules = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
             $af = $_ | Get-NetFirewallApplicationFilter
@@ -242,14 +244,16 @@ jobs:
           $deadline = (Get-Date).AddSeconds(30)
           while ((Get-Date) -lt $deadline) {
             $gone = -not (Test-Path $installedExe)
+            $linkGone = -not (Test-Path $sendToLink)
             $rem = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
               $af = $_ | Get-NetFirewallApplicationFilter
               [Environment]::ExpandEnvironmentVariables($af.Program) -ieq $installedExe
             })
-            if ($gone -and $rem.Count -eq 0) { break }
+            if ($gone -and $linkGone -and $rem.Count -eq 0) { break }
             Start-Sleep -Milliseconds 500
           }
           if (Test-Path $installedExe) { throw "medxfer.exe remained after uninstall" }
+          if (Test-Path $sendToLink) { throw "SendTo shortcut remained after uninstall" }
           $rem = @(Get-NetFirewallRule -DisplayName "medXfer" -ErrorAction SilentlyContinue | Where-Object {
             $af = $_ | Get-NetFirewallApplicationFilter
             [Environment]::ExpandEnvironmentVariables($af.Program) -ieq $installedExe
