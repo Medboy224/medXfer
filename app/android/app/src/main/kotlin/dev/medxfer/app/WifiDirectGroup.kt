@@ -42,7 +42,7 @@ class WifiDirectGroup(context: Context) {
         cb(data, error)
     }
 
-    /** Creates the group; band: "5", "2" or "auto". done gets its description, or an error. */
+    /** Creates the group; band: "5", "2" or "auto". Falls back across lower P2P bands before failing (#500). */
     @SuppressLint("MissingPermission") // NEARBY_WIFI_DEVICES is asked before (hotspotPermission)
     fun start(band: String, done: (Map<String, Any?>?, String?) -> Unit) {
         val m = manager
@@ -50,37 +50,20 @@ class WifiDirectGroup(context: Context) {
         if (m == null || ch == null) return done(null, "unsupported:no_p2p")
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return done(null, "unsupported:api_${Build.VERSION.SDK_INT}")
         if (!runCatching { wifi.isWifiEnabled }.getOrDefault(false)) return done(null, "wifi_off")
-        val config = try {
-            WifiP2pConfig.Builder()
-                .setNetworkName("DIRECT-" + random(2, LETTERS) + "-medXfer")
-                .setPassphrase(random(12, LETTERS + DIGITS))
-                .setGroupOperatingBand(
-                    when (band) {
-                        "5" -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
-                        "2" -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
-                        else -> WifiP2pConfig.GROUP_OWNER_BAND_AUTO
-                    },
-                )
-                .build()
-        } catch (_: IllegalArgumentException) {
-            return done(null, "failed:invalid_config")
-        } catch (e: Exception) {
-            return done(null, "failed:" + (e.message ?: "config"))
-        }
+        val supports5Ghz = runCatching { wifi.is5GHzBandSupported }.getOrDefault(false)
+        val bands = p2pBandSequence(band, supports5Ghz)
         val prev = pending
         pending = done
         running = false
         val gen = ++generation
         prev?.invoke(null, "stopped")
         try {
-            // A group of an earlier run, the app stopped in between, would refuse the new one
-            // ("busy"): removed when it is medXfer's. Another app's stays, and the local
-            // hotspot is taken instead.
+            // Remove any lingering medXfer group and wait for its callback before creating the new one.
             m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
                 if (gen != generation) return@requestGroupInfo
                 val ours = g != null && isMedxferP2pGroup(g.isGroupOwner, g.networkName)
-                if (ours) runCatching { m.removeGroup(ch, null) }
-                main.postDelayed({ if (gen == generation) create(m, ch, config, gen) }, if (ours) 500 else 0)
+                if (!ours) return@requestGroupInfo createBand(m, ch, bands, 0, gen)
+                removeAndThen(m, ch, gen) { createBand(m, ch, bands, 0, gen) }
             }
         } catch (e: SecurityException) {
             resolve(gen, null, "permission:" + (e.message ?: "denied"))
@@ -90,7 +73,56 @@ class WifiDirectGroup(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun create(m: WifiP2pManager, ch: WifiP2pManager.Channel, config: WifiP2pConfig, gen: Int) {
+    private fun removeAndThen(m: WifiP2pManager, ch: WifiP2pManager.Channel, gen: Int, next: () -> Unit) {
+        var proceeded = false
+        val proceed = {
+            if (!proceeded && gen == generation) {
+                proceeded = true
+                next()
+            }
+        }
+        val guard = Runnable { proceed() }
+        main.postDelayed(guard, 1500)
+        try {
+            m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    main.removeCallbacks(guard)
+                    main.postDelayed({ proceed() }, 300)
+                }
+
+                override fun onFailure(reason: Int) {
+                    main.removeCallbacks(guard)
+                    main.postDelayed({ proceed() }, 300)
+                }
+            })
+        } catch (_: Exception) {
+            main.removeCallbacks(guard)
+            proceed()
+        }
+    }
+
+    private fun buildConfig(band: String): WifiP2pConfig = WifiP2pConfig.Builder()
+        .setNetworkName("DIRECT-" + random(2, LETTERS) + "-medXfer")
+        .setPassphrase(random(12, LETTERS + DIGITS))
+        .setGroupOperatingBand(
+            when (band) {
+                "5" -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
+                "2" -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
+                else -> WifiP2pConfig.GROUP_OWNER_BAND_AUTO
+            },
+        )
+        .build()
+
+    @SuppressLint("MissingPermission")
+    private fun createBand(m: WifiP2pManager, ch: WifiP2pManager.Channel, bands: List<String>, idx: Int, gen: Int) {
+        if (gen != generation) return
+        val config = try {
+            buildConfig(bands[idx])
+        } catch (_: IllegalArgumentException) {
+            return failOrFallback(m, ch, bands, idx, gen, "failed:invalid_config")
+        } catch (e: Exception) {
+            return failOrFallback(m, ch, bands, idx, gen, "failed:" + (e.message ?: "config"))
+        }
         try {
             m.createGroup(ch, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
@@ -100,18 +132,45 @@ class WifiDirectGroup(context: Context) {
                     }
                     running = true
                     // The group, its frequency and address come a moment after.
-                    main.postDelayed({ if (gen == generation) describe(tries = 8, gen = gen) }, 1500)
+                    main.postDelayed({ if (gen == generation) describe(tries = 14, gen = gen, bands = bands, idx = idx) }, 800)
                 }
 
                 override fun onFailure(reason: Int) {
-                    resolve(gen, null, "failed:" + reasonName(reason))
+                    failOrFallback(m, ch, bands, idx, gen, "failed:" + reasonName(reason))
                 }
             })
         } catch (e: SecurityException) {
             resolve(gen, null, "permission:" + (e.message ?: "denied"))
         } catch (e: Exception) {
-            resolve(gen, null, "failed:" + (e.message ?: "error"))
+            failOrFallback(m, ch, bands, idx, gen, "failed:" + (e.message ?: "error"))
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun failOrFallback(
+        m: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        bands: List<String>,
+        idx: Int,
+        gen: Int,
+        error: String,
+    ) {
+        if (gen != generation) return
+        if (idx + 1 < bands.size && shouldFallbackP2pBand(error)) {
+            if (running) {
+                running = false
+                removeAndThen(m, ch, gen) { createBand(m, ch, bands, idx + 1, gen) }
+            } else {
+                main.postDelayed({ createBand(m, ch, bands, idx + 1, gen) }, 300)
+            }
+            return
+        }
+        if (running) {
+            running = false
+            removeAndThen(m, ch, gen) { resolve(gen, null, error) }
+            return
+        }
+        resolve(gen, null, error)
     }
 
     @SuppressLint("MissingPermission")
@@ -256,26 +315,42 @@ class WifiDirectGroup(context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun describe(tries: Int, gen: Int) {
+    private fun describe(tries: Int, gen: Int, bands: List<String>, idx: Int) {
         if (gen != generation) return
         val m = manager
         val ch = channel
         if (m == null || ch == null) return resolve(gen, null, "failed:no_p2p")
-        val again = { main.postDelayed({ describe(tries - 1, gen) }, 500); Unit }
+        val again = { main.postDelayed({ describe(tries - 1, gen, bands, idx) }, 500); Unit }
         try {
             m.requestGroupInfo(ch) { g: WifiP2pGroup? ->
                 if (gen != generation) return@requestGroupInfo
                 if (g == null || !g.isGroupOwner) {
                     if (tries > 1) return@requestGroupInfo again()
                     running = false
-                    return@requestGroupInfo resolve(gen, null, "failed:no_group")
+                    return@requestGroupInfo failOrFallback(m, ch, bands, idx, gen, "failed:no_group")
                 }
                 // The group's address comes from Android's address server, a moment after the group.
-                val address = runCatching {
-                    g.`interface`?.let { NetworkInterface.getByName(it) }?.inetAddresses?.toList()
-                        ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.hostAddress
-                }.getOrNull()
+                val candidates = linkedMapOf<String, String>().apply {
+                    g.`interface`?.let { iface ->
+                        runCatching {
+                            NetworkInterface.getByName(iface)?.inetAddresses?.toList()
+                                ?.filterIsInstance<Inet4Address>()?.forEach { addr ->
+                                    if (!addr.isLoopbackAddress) addr.hostAddress?.let { put(it, iface) }
+                                }
+                        }
+                    }
+                    putAll(LocalHotspot.ipv4Addresses())
+                    putAll(LocalHotspot.connectivityIpv4Addresses(cm))
+                }
+                val address = pickP2pAddress(
+                    groupInterface = g.`interface`,
+                    current = candidates,
+                    canBind = { ip -> tries <= 6 && LocalHotspot.canBindLocalIpv4(ip) },
+                )
                 if (address == null && tries > 1) return@requestGroupInfo again()
+                if (address == null) {
+                    return@requestGroupInfo failOrFallback(m, ch, bands, idx, gen, "failed:no_address")
+                }
                 resolve(
                     gen,
                     mapOf(

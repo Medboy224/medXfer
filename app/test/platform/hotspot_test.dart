@@ -400,6 +400,49 @@ void main() {
       expect(await h.rejoin(), Rejoined.notYet);
       expect(log, ['hotspotRejoin', 'hotspotRejoin']);
     });
+
+    test('#500: preserves structured error codes from LocalHotspot fallback', () async {
+      const errChannel = MethodChannel('test/android-hotspot-errors');
+      String code = 'location_off';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(errChannel, (call) async {
+        return switch (call.method) {
+          'groupStart' => throw PlatformException(code: 'group', message: 'failed:error'),
+          'hotspotStart' => throw PlatformException(code: code, message: 'failed:$code'),
+          _ => null,
+        };
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(errChannel, null));
+
+      final h = AndroidHotspot(channel: errChannel);
+      for (final c in ['location_off', 'incompatible_mode', 'tethering_disallowed']) {
+        code = c;
+        await expectLater(
+          h.start(),
+          throwsA(isA<PlatformException>().having((e) => e.code, 'code', c).having((e) => e.message, 'message', 'failed:$c')),
+        );
+      }
+    });
+
+    test('#500: missing local hotspot IPv4 throws structured no_address code', () async {
+      const noAddrLocal = MethodChannel('test/android-hotspot-no-addr-local');
+      final log = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(noAddrLocal, (call) async {
+        log.add(call.method);
+        return switch (call.method) {
+          'groupStart' => throw PlatformException(code: 'group', message: 'failed:error'),
+          'hotspotStart' => {'ssid': 'AndroidShare_1732', 'passphrase': 'secret', 'security': 2, 'address': null},
+          _ => null,
+        };
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(noAddrLocal, null));
+
+      final h = AndroidHotspot(channel: noAddrLocal);
+      await expectLater(
+        h.start(),
+        throwsA(isA<PlatformException>().having((e) => e.code, 'code', 'no_address').having((e) => e.message, 'message', 'no_address')),
+      );
+      expect(log, ['groupStart', 'hotspotStart', 'hotspotStop']);
+    });
   });
 
   test('WP-D.4: the band of a frequency', () {

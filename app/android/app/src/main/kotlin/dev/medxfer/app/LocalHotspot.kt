@@ -1,12 +1,17 @@
 package dev.medxfer.app
 
 import android.content.Context
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 
 // The access point the app creates itself (DISC-12, WP-B.7 of the J6b plan): Android's local
@@ -14,6 +19,7 @@ import java.net.NetworkInterface
 // time; stop() gives it back.
 class LocalHotspot(private val context: Context) {
     private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager?
     private val main = Handler(Looper.getMainLooper())
     private val state = HotspotState<WifiManager.LocalOnlyHotspotReservation>()
     private var pending: ((Map<String, Any?>?, String?) -> Unit)? = null
@@ -44,7 +50,7 @@ class LocalHotspot(private val context: Context) {
             resolve(gen, runCatching { describe(active) }.getOrNull(), null)
             return
         }
-        val before = ipv4Addresses().keys
+        val before = allIpv4Addresses().keys
         try {
             wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
@@ -52,8 +58,8 @@ class LocalHotspot(private val context: Context) {
                         runCatching { r.close() }
                         return
                     }
-                    // The hotspot's own address appears a moment after it starts.
-                    main.postDelayed({ describeOnceAddressed(r, before, tries = 8, gen = gen) }, 1500)
+                    // The hotspot's own address appears a moment after it starts (up to ~9 s on slow OEMs, #500).
+                    main.postDelayed({ describeOnceAddressed(r, before, tries = 18, gen = gen) }, 800)
                 }
 
                 override fun onStopped() {
@@ -67,10 +73,11 @@ class LocalHotspot(private val context: Context) {
 
                 override fun onFailed(reason: Int) {
                     if (gen != state.generation) return
-                    // Android refuses a start for a while, now and then: just after a stop, or
-                    // while the app is not yet in the foreground (probe of WP-B.7: up to ~20 s).
-                    // ERROR_INCOMPATIBLE_MODE also means "the system hotspot is on": then the
-                    // attempts run out and the user is told.
+                    val locOn = locationEnabled()
+                    if (shouldFailFastLocationOff(reason == ERROR_INCOMPATIBLE_MODE, Build.VERSION.SDK_INT, locOn)) {
+                        return resolve(gen, null, "failed:location_off")
+                    }
+                    // Retry transient ERROR_INCOMPATIBLE_MODE after a recent stop or background transition.
                     if (reason == ERROR_INCOMPATIBLE_MODE && attempts > 1) {
                         main.postDelayed({ start(attempts - 1, gen) }, 2500)
                         return
@@ -78,19 +85,29 @@ class LocalHotspot(private val context: Context) {
                     resolve(gen, null, "failed:" + when (reason) {
                         ERROR_NO_CHANNEL -> "no_channel"
                         ERROR_GENERIC -> "generic"
-                        ERROR_INCOMPATIBLE_MODE -> "incompatible_mode" // e.g. the system hotspot is on
+                        ERROR_INCOMPATIBLE_MODE -> "incompatible_mode"
                         ERROR_TETHERING_DISALLOWED -> "tethering_disallowed"
                         else -> "code_$reason"
                     })
                 }
             }, main)
         } catch (e: SecurityException) {
-            resolve(gen, null, "permission:" + (e.message ?: "denied"))
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && !locationEnabled()) {
+                resolve(gen, null, "failed:location_off")
+            } else {
+                resolve(gen, null, "permission:" + (e.message ?: "denied"))
+            }
         } catch (e: IllegalStateException) {
             resolve(gen, null, "state:" + (e.message ?: "busy"))
         } catch (e: Exception) {
             resolve(gen, null, "failed:" + (e.message ?: "error"))
         }
+    }
+
+    private fun locationEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return true
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager?
+        return runCatching { lm?.isLocationEnabled ?: true }.getOrDefault(true)
     }
 
     fun stop() {
@@ -111,7 +128,7 @@ class LocalHotspot(private val context: Context) {
     private fun describeOnceAddressed(r: WifiManager.LocalOnlyHotspotReservation, before: Set<String>, tries: Int, gen: Int) {
         if (!state.shouldDeliver(gen, r)) return
         val d = try {
-            describe(r, before)
+            describe(r, before, allowBindProbe = tries <= 8)
         } catch (_: Exception) {
             return resolve(gen, null, "failed:describe")
         }
@@ -122,7 +139,16 @@ class LocalHotspot(private val context: Context) {
         resolve(gen, d, null)
     }
 
-    private fun describe(r: WifiManager.LocalOnlyHotspotReservation, before: Set<String> = emptySet()): Map<String, Any?> {
+    private fun allIpv4Addresses(): Map<String, String> = linkedMapOf<String, String>().apply {
+        putAll(ipv4Addresses())
+        putAll(connectivityIpv4Addresses(cm))
+    }
+
+    private fun describe(
+        r: WifiManager.LocalOnlyHotspotReservation,
+        before: Set<String> = emptySet(),
+        allowBindProbe: Boolean = true,
+    ): Map<String, Any?> {
         val out = mutableMapOf<String, Any?>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val c: SoftApConfiguration = r.softApConfiguration
@@ -131,64 +157,67 @@ class LocalHotspot(private val context: Context) {
             out["security"] = c.securityType // 1: WPA2-PSK, 2: WPA3-SAE transition, 3: WPA3-SAE
             // The band is not in the public API: the probe reads it from `dumpsys wifi`.
         }
-        // The hotspot's address: an IPv4 that was not there before it started, on an interface of
-        // an access point when one stands out (swlan0, ap0…), else on any interface but the mobile
-        // data's and USB's. The TECNO BF6 runs its hotspot on wlan0, its one Wi-Fi interface, which
-        // the names alone missed (real test of 2 November 2026). Else any access point's address.
-        val fresh = ipv4Addresses().filterKeys { it !in before }.filterValues { name -> NOT_WIFI.none { name.startsWith(it) } }
-        out["address"] = fresh.entries.firstOrNull { isApName(it.value) }?.key ?: fresh.keys.firstOrNull() ?: apAddresses().firstOrNull()
+        val wifiOn = runCatching { wifi.isWifiEnabled }.getOrDefault(false)
+        out["address"] = pickHotspotAddress(
+            current = allIpv4Addresses(),
+            before = before,
+            wifiEnabled = wifiOn,
+            canBind = { ip -> allowBindProbe && canBindLocalIpv4(ip) },
+        )
         out["interfaces"] = interfaces()
         return out
     }
 
     companion object {
-        // Interfaces that are no access point of this phone: mobile data, USB tethering, Wi-Fi Direct.
-        private val NOT_WIFI = listOf("rmnet", "seth", "ccmni", "usb", "rndis", "ncm", "p2p", "lo", "dummy", "tun")
+        /** Tests whether [ip] is bound on a local interface of this device when enumeration is restricted (#500). */
+        fun canBindLocalIpv4(ip: String): Boolean = runCatching {
+            DatagramSocket(0, InetAddress.getByName(ip)).use { true }
+        }.getOrDefault(false)
 
-        private fun isApName(n: String) = n.startsWith("swlan") || n.startsWith("ap") || n.startsWith("softap") || n == "wlan1" || n.startsWith("wlan2")
-
-        /** IPv4 addresses of the interfaces an Android access point usually uses. */
-        fun apAddresses(): Set<String> {
-            val out = linkedSetOf<String>()
-            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out
-            for (ni in ifaces) {
-                runCatching {
-                    val n = ni.name ?: return@runCatching
-                    if (!ni.isUp || !isApName(n)) return@runCatching
-                    ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { it.hostAddress?.let(out::add) }
-                }
-            }
-            return out
-        }
-
-        /** Every IPv4 address of the interfaces that are up, with its interface's name. */
-        fun ipv4Addresses(): Map<String, String> {
+        /** IPv4 addresses reported via ConnectivityManager LinkProperties (fallback when NetworkInterface hides AP). */
+        @Suppress("DEPRECATION")
+        fun connectivityIpv4Addresses(cm: ConnectivityManager?): Map<String, String> {
             val out = linkedMapOf<String, String>()
-            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out
-            for (ni in ifaces) {
+            if (cm == null) return out
+            val nets = runCatching { cm.allNetworks }.getOrNull() ?: return out
+            for (net in nets) {
                 runCatching {
-                    if (!ni.isUp || ni.isLoopback) return@runCatching
-                    ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { addr ->
-                        addr.hostAddress?.let { out[it] = ni.name }
+                    val caps = cm.getNetworkCapabilities(net)
+                    if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))) {
+                        return@runCatching
+                    }
+                    val lp = cm.getLinkProperties(net) ?: return@runCatching
+                    val name = lp.interfaceName ?: "net"
+                    for (la in lp.linkAddresses) {
+                        val addr = la.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            addr.hostAddress?.let { out[it] = name }
+                        }
                     }
                 }
             }
             return out
         }
 
-        /** name=address of every interface that is up, for the probe's report. */
-        fun interfaces(): List<String> = try {
-            (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
-                .mapNotNull { ni ->
-                    runCatching {
-                        if (!ni.isUp || ni.isLoopback) return@mapNotNull null
-                        ni.inetAddresses.toList().filterIsInstance<Inet4Address>()
-                            .mapNotNull { addr -> addr.hostAddress?.let { "${ni.name}=$it" } }
-                    }.getOrNull()
+        /** Every non-loopback IPv4 address on interfaces that are up or unreadable via isUp (#500). */
+        fun ipv4Addresses(): Map<String, String> {
+            val out = linkedMapOf<String, String>()
+            val ifaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out
+            for (ni in ifaces) {
+                runCatching {
+                    if (runCatching { ni.isLoopback }.getOrDefault(false)) return@runCatching
+                    val up = runCatching { ni.isUp }.getOrDefault(true)
+                    val name = ni.name ?: return@runCatching
+                    if (!up && !isHotspotInterfaceName(name) && !name.startsWith("p2p") && !name.startsWith("wlan")) return@runCatching
+                    ni.inetAddresses.toList().filterIsInstance<Inet4Address>().forEach { addr ->
+                        if (!addr.isLoopbackAddress) addr.hostAddress?.let { out[it] = name }
+                    }
                 }
-                .flatten()
-        } catch (_: Exception) {
-            emptyList()
+            }
+            return out
         }
+
+        /** name=address of every non-loopback IPv4 interface, for diagnostics. */
+        fun interfaces(): List<String> = ipv4Addresses().entries.map { "${it.value}=${it.key}" }
     }
 }

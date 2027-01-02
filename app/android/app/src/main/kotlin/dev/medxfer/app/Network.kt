@@ -27,11 +27,14 @@ class Network(context: Context) {
         (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
             .mapNotNull { ni ->
                 runCatching {
-                    if (!ni.isUp || ni.isLoopback) return@mapNotNull null
+                    if (runCatching { ni.isLoopback }.getOrDefault(false)) return@mapNotNull null
+                    val up = runCatching { ni.isUp }.getOrDefault(true)
+                    val name = ni.name ?: return@mapNotNull null
+                    if (!up && !isHotspotInterfaceName(name) && !name.startsWith("p2p") && !name.startsWith("wlan")) return@mapNotNull null
                     val addrs = ni.interfaceAddresses
-                        .filter { it.address is Inet4Address }
+                        .filter { it.address is Inet4Address && !it.address.isLoopbackAddress }
                         .mapNotNull { ia -> ia.address.hostAddress?.let { "$it/${ia.networkPrefixLength}" } }
-                    if (addrs.isEmpty()) null else mapOf("name" to ni.name, "index" to ni.index, "addrs" to addrs)
+                    if (addrs.isEmpty()) null else mapOf("name" to name, "index" to ni.index, "addrs" to addrs)
                 }.getOrNull()
             }
     } catch (_: Exception) {

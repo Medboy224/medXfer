@@ -249,7 +249,7 @@ class AndroidHotspot implements Hotspot {
     }
     if (local.address == null || local.address!.isEmpty) {
       await channel.invokeMethod<void>('hotspotStop');
-      throw PlatformException(code: 'hotspot', message: 'no_address');
+      throw PlatformException(code: 'no_address', message: 'no_address');
     }
     return local;
   }

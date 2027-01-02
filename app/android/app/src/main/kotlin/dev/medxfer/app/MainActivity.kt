@@ -204,7 +204,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "notificationPermission" -> ask(Manifest.permission.POST_NOTIFICATIONS) { result.success(it) }
                     "hotspotStart" -> hotspot.start { info, err ->
-                        if (err != null) result.error("hotspot", err, null) else result.success(info)
+                        if (err != null) result.error(localHotspotErrorCode(err), err, null) else result.success(info)
                     }
                     "hotspotStop" -> { hotspot.stop(); result.success(null) }
                     // Android may stop it on its own (onStopped), without a word to the app (#219).
