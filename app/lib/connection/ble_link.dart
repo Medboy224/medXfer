@@ -57,6 +57,9 @@ class BleDevice {
   /// A recognition failed: not tried again before then, for the others to have their turn.
   DateTime retryAt = DateTime(0);
 
+  /// When a recognition attempt last started, for fair round-robin ordering (#498).
+  DateTime lastTriedAt = DateTime(0);
+
   /// Its recognitions failed in a row.
   int failures = 0;
 
@@ -111,15 +114,15 @@ class BleLink extends ChangeNotifier {
   Timer? _forget;
 
   /// A device the radio no longer reports (each one advertising is reported every 2 s, Ble.kt
-  /// and ble.cpp) leaves the list after this long: three reports missed.
-  static Duration forgetAfter = const Duration(seconds: 6);
+  /// and ble.cpp) leaves the list after this long: wide enough for multi-device GATT contention (#498).
+  static Duration forgetAfter = const Duration(seconds: 12);
 
   /// A signal this weak is at the edge of reach: through two walls, -82 to -96 dBm, the radio
   /// reported the other one time in several, and a touch worked at the third (real test of
   /// 8 November). Such a device is kept [forgetWeakAfter] rather than [forgetAfter], for the
   /// list not to blink.
   static const weakRssi = -80;
-  static Duration forgetWeakAfter = const Duration(seconds: 15);
+  static Duration forgetWeakAfter = const Duration(seconds: 20);
 
   /// A touch the radio drops is run again by itself, afresh, this many times in all: the other
   /// forgets the first on its connection's close, and a network already created is given again.
@@ -153,10 +156,12 @@ class BleLink extends ChangeNotifier {
   static const _minWait = Duration(milliseconds: 50);
   DateTime _heldAt = DateTime(0); // the last link a phone kept with this device
 
-  /// While another device talks to this one (it recognizes it, or touched it), this one does not
-  /// start its own recognitions: two at once over one link, one of them hung (7 November).
+  /// While another device talks to this one (it recognizes it, or touched it), this one waits
+  /// one quiet window before starting an outbound recognition, bounded per cycle so chatter
+  /// from 3+ neighbors cannot starve outbound discovery (#498).
   static Duration servedQuiet = const Duration(seconds: 3);
-  DateTime _servedAt = DateTime(0);
+  DateTime _quietUntil = DateTime(0);
+  bool _quietDue = false;
   Timer? _afterQuiet;
 
   /// This device gave its network: the other joins it, then opens the session, 1 to 3 s after
@@ -320,6 +325,8 @@ class BleLink extends ChangeNotifier {
     _running = false;
     _wifiOff = false;
     _heldAt = DateTime(0);
+    _quietUntil = DateTime(0);
+    _quietDue = false;
     if (_stage == BleStage.wifiOff) {
       _target = null;
       _stage = BleStage.idle;
@@ -450,7 +457,9 @@ class BleLink extends ChangeNotifier {
         }
         // A computer: a phone keeps its link with it, and is recognized over it at once.
         _heldAt = DateTime.now();
-        final d = BleDevice(conn)..held = true;
+        final d = BleDevice(conn)
+          ..held = true
+          ..lastTriedAt = _heldAt;
         _devices[conn] = d;
         debugPrint('ble: $conn held');
         if (_recognizing.add(conn)) unawaited(_recognize(d, jitter: false));
@@ -458,7 +467,12 @@ class BleLink extends ChangeNotifier {
         // The platform keeps its service between starts: stopped, this device answers nothing
         // (DISC-05), as when it advertised nothing.
         if (!_running) return;
-        _servedAt = DateTime.now();
+        final now = DateTime.now();
+        // Bound quiet deferral to one window per outbound cycle so 3+ neighbors cannot starve us (#498).
+        if (!_quietDue || (!now.isBefore(_quietUntil) && !_hasReadyToRecognize(now))) {
+          _quietUntil = now.add(servedQuiet);
+          _quietDue = true;
+        }
         debugPrint('ble: served ${m.conn}, ${m.data.length} bytes');
         unawaited(_serve(m));
       case BleClosed(:final conn):
@@ -506,24 +520,34 @@ class BleLink extends ChangeNotifier {
     }
   }
 
-  /// One recognition at a time: a computer may advertise under several addresses in a row, and
-  /// two devices recognizing each other at once made one of them fail (real test of 3 November).
-  /// The device seen last goes first; one that failed waits [retryAfter].
+  bool _hasReadyToRecognize(DateTime now) => _devices.values.any(
+        (d) => d != _target && d._needsRecognize && !now.isBefore(d.retryAt) && !_waitsForLink(d, now),
+      );
+
+  /// One recognition at a time, ordered fairly by fewest failures then oldest attempt so one
+  /// noisy or failing neighbor never starves other devices nearby (#498).
   void _recognizeNext() {
     if (!_running || _recognizing.isNotEmpty) return;
     final now = DateTime.now();
-    final quiet = _servedAt.add(servedQuiet);
-    if (now.isBefore(quiet)) {
+    if (now.isBefore(_quietUntil)) {
       _afterQuiet?.cancel();
-      _afterQuiet = Timer(quiet.difference(now), _recognizeNext);
+      _afterQuiet = Timer(_quietUntil.difference(now), _recognizeNext);
       return;
     }
     final waiting = [
       for (final d in _devices.values)
         if (d != _target && d._needsRecognize && !now.isBefore(d.retryAt) && !_waitsForLink(d, now)) d,
-    ]..sort((a, b) => b.seenAt.compareTo(a.seenAt));
+    ]..sort((a, b) {
+        final byFailures = a.failures.compareTo(b.failures);
+        if (byFailures != 0) return byFailures;
+        final byTried = a.lastTriedAt.compareTo(b.lastTriedAt);
+        if (byTried != 0) return byTried;
+        return b.seenAt.compareTo(a.seenAt);
+      });
     if (waiting.isEmpty) return _tryLater(now);
     final d = waiting.first;
+    _quietDue = false;
+    d.lastTriedAt = now;
     _recognizing.add(d.device);
     unawaited(_recognize(d));
   }
@@ -540,8 +564,10 @@ class BleLink extends ChangeNotifier {
       if (d.retryAt.isBefore(heard)) d.retryAt = heard;
       return true;
     }
-    if (_heldAt.isAfter(d.holdWaitFrom) && _devices.values.any((o) => o.held)) {
-      // Postpone while an active held link exists; never spin the scheduler (#414).
+    final heldCount = _devices.values.where((o) => o.held).length;
+    final advHoldsCount = _devices.values.where((o) => !o.held && o.holds).length;
+    if (_heldAt.isAfter(d.holdWaitFrom) && heldCount > 0 && heldCount >= advHoldsCount) {
+      // Postpone only when every visible advertising phone has a held link (#414, #498).
       if (!d.retryAt.isAfter(now)) d.retryAt = now.add(holdWithin);
       return true;
     }
@@ -571,7 +597,7 @@ class BleLink extends ChangeNotifier {
     final now = DateTime.now();
     final gone = [
       for (final d in _devices.values)
-        if (d != _target && !d.held && now.difference(d.seenAt) > (d.weak ? forgetWeakAfter : forgetAfter)) d,
+        if (d != _target && !d.held && !_recognizing.contains(d.device) && now.difference(d.seenAt) > (d.weak ? forgetWeakAfter : forgetAfter)) d,
     ];
     if (gone.isEmpty) return;
     for (final d in gone) {
@@ -676,6 +702,7 @@ class BleLink extends ChangeNotifier {
         ..suffix = peer['suffix'] as String?
         ..alias = peer['alias'] as String?
         ..fingerprint = peer['fingerprint'] as String?
+        ..seenAt = DateTime.now()
         ..rehold = false
         ..reholdSeen = false
         ..failures = 0;

@@ -1182,4 +1182,162 @@ void main() {
       expect(link.wifiOff, isFalse);
     });
   });
+
+  group('#498: 3+ devices side by side', () {
+    test('#498: continuous incoming BLE messages from multiple neighbors do not starve outbound recognition', () async {
+      final quiet = BleLink.servedQuiet;
+      BleLink.servedQuiet = const Duration(milliseconds: 80);
+      addTearDown(() => BleLink.servedQuiet = quiet);
+      core.on('ble_server', (p) => _reply('ble_server', {'conn': p['conn'], 'data': _data}));
+      core.on(
+        'ble_client',
+        (p) => _reply('ble_client', switch (p['step']) {
+          'recognize' => {'suffix': p['conn'] == '11:11' ? 'aaaa' : 'bbbb', 'trusted': false},
+          _ => {'data': _data},
+        }),
+      );
+      await link.start();
+      radio
+        ..add(BleMessage('aa', Uint8List.fromList([1])))
+        ..add(const BleSeen('11:11', -58))
+        ..add(const BleSeen('22:22', -62));
+      // Simulate steady incoming chatter from other neighbors faster than servedQuiet.
+      var n = 0;
+      final chatter = Timer.periodic(const Duration(milliseconds: 30), (_) {
+        radio.add(BleMessage('peer-${n++ % 3}', Uint8List.fromList([1])));
+      });
+      addTearDown(chatter.cancel);
+      await _until(() => link.devices.length == 2, within: const Duration(milliseconds: 350));
+      chatter.cancel();
+      expect(link.devices.map((d) => d.name).toSet(), {'medXfer-aaaa', 'medXfer-bbbb'});
+    });
+
+    test('#498: fair scheduling recognizes untried neighbors before retrying a failing peer', () async {
+      final quiet = BleLink.servedQuiet;
+      final soon = BleLink.retrySoonAfter;
+      BleLink.servedQuiet = const Duration(milliseconds: 60);
+      BleLink.retrySoonAfter = const [Duration(milliseconds: 10), Duration(milliseconds: 20)];
+      addTearDown(() {
+        BleLink.servedQuiet = quiet;
+        BleLink.retrySoonAfter = soon;
+      });
+      core.on('ble_server', (p) => _reply('ble_server', {'conn': p['conn'], 'data': _data}));
+      final order = <String>[];
+      core.on('ble_client', (p) {
+        if (p['step'] == 'hello') order.add('${p['conn']}');
+        return _reply('ble_client', switch (p['step']) {
+          'recognize' => {'suffix': (p['conn'] as String).replaceAll(':', ''), 'trusted': false},
+          _ => {'data': _data},
+        });
+      });
+      await link.start();
+      radio
+        ..drops = 1
+        ..dropWhy = 'write_status:133'
+        ..add(const BleSeen('11:11', -55));
+      await _settle();
+      expect(order, ['11:11']);
+      // Hold recognition briefly with servedQuiet so 22:22, 33:33, and a fresher ad from 11:11 queue together.
+      radio
+        ..add(BleMessage('aa', Uint8List.fromList([1])))
+        ..add(const BleSeen('22:22', -60))
+        ..add(const BleSeen('33:33', -62));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      radio.add(const BleSeen('11:11', -50)); // newer seenAt, but already failed once
+      await _until(() => link.devices.length == 3, within: const Duration(milliseconds: 800));
+      // Both untried peers (22:22 and 33:33) must get their turn before 11:11 is retried.
+      expect(order.sublist(1, 3).toSet(), {'22:22', '33:33'});
+      expect(order.last, '11:11');
+    });
+
+    test('#498: a device currently being recognized is not forgotten mid-exchange', () async {
+      final oldForget = BleLink.forgetAfter;
+      BleLink.forgetAfter = const Duration(milliseconds: 50);
+      addTearDown(() => BleLink.forgetAfter = oldForget);
+      final gate = Completer<Uint8List>();
+      final gated = _GatedRadio(gate);
+      final gatedLink = BleLink(core, gated, connection);
+      addTearDown(gatedLink.dispose);
+      _client(core, {
+        'recognize': {'suffix': '6e2a', 'trusted': false},
+      });
+      await gatedLink.start();
+      gated.add(const BleSeen('11:11', -60));
+      await _settle();
+      // Let the 1 s _forgetSilent timer fire past forgetAfter while exchange is still in flight.
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      expect(gated.disconnected, isNot(contains('11:11')));
+      gate.complete(Uint8List.fromList([1, 2, 3, 0]));
+      await _settle();
+      expect(gatedLink.devices.map((d) => d.name), ['medXfer-6e2a']);
+    });
+
+    test('#498: on a computer, one held phone does not block fallback recognition of a second advertising phone', () async {
+      final waits = BleLink.waitsForHolds;
+      final within = BleLink.holdWithin;
+      BleLink.waitsForHolds = true;
+      BleLink.holdWithin = const Duration(milliseconds: 60);
+      addTearDown(() {
+        BleLink.waitsForHolds = waits;
+        BleLink.holdWithin = within;
+      });
+      core.on(
+        'ble_client',
+        (p) => _reply('ble_client', switch (p['step']) {
+          'recognize' => {'suffix': p['conn'] == '22:22' ? 'bbbb' : 'aaaa', 'trusted': false},
+          _ => {'data': _data},
+        }),
+      );
+      await link.start();
+      radio
+        ..add(const BleSeen('11:11', -55, holds: true))
+        ..add(const BleSeen('22:22', -58, holds: true));
+      await _settle();
+      // Only Phone 1 establishes a held link; Phone 2 stays advertising without holding.
+      radio.add(const BleHeld('conn-1', held: true));
+      await _settle();
+      expect(link.devices.map((d) => d.name), ['medXfer-aaaa']);
+      await _until(() => link.devices.length == 2, within: const Duration(milliseconds: 600));
+      expect(link.devices.map((d) => d.name).toSet(), {'medXfer-aaaa', 'medXfer-bbbb'});
+    });
+
+    test('#498: on a computer, when both advertising phones establish held links, neither advertisement is touched', () async {
+      final waits = BleLink.waitsForHolds;
+      final within = BleLink.holdWithin;
+      BleLink.waitsForHolds = true;
+      BleLink.holdWithin = const Duration(milliseconds: 60);
+      addTearDown(() {
+        BleLink.waitsForHolds = waits;
+        BleLink.holdWithin = within;
+      });
+      core.on(
+        'ble_client',
+        (p) => _reply('ble_client', switch (p['step']) {
+          'recognize' => {'suffix': p['conn'] == 'conn-2' ? 'bbbb' : 'aaaa', 'trusted': false},
+          _ => {'data': _data},
+        }),
+      );
+      await link.start();
+      radio
+        ..add(const BleSeen('11:11', -55, holds: true))
+        ..add(const BleSeen('22:22', -58, holds: true));
+      await _settle();
+      radio
+        ..add(const BleHeld('conn-1', held: true))
+        ..add(const BleHeld('conn-2', held: true));
+      await _settle();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+      expect(link.devices.map((d) => d.name).toSet(), {'medXfer-aaaa', 'medXfer-bbbb'});
+      expect(steps('ble_client').where((p) => p['conn'] == '11:11' || p['conn'] == '22:22'), isEmpty);
+    });
+  });
+}
+
+class _GatedRadio extends _Radio {
+  _GatedRadio(this.gate);
+  final Completer<Uint8List> gate;
+
+  @override
+  Future<Uint8List> exchange(String device, Uint8List message) => gate.future;
 }
