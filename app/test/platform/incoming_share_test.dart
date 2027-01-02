@@ -12,6 +12,28 @@ void main() {
     );
   });
 
+  test('normalizeLaunchPath decodes local file:// URIs and rejects remote hosts (#493)', () {
+    expect(
+      normalizeLaunchPath('file:///home/user/Ma%20vid%C3%A9o.mp4', windows: false),
+      '/home/user/Ma vidéo.mp4',
+    );
+    expect(
+      normalizeLaunchPath('file://localhost/tmp/doc%201.pdf', windows: false),
+      '/tmp/doc 1.pdf',
+    );
+    expect(
+      normalizeLaunchPath('file:///C:/Users/me/notes%201.txt', windows: true),
+      r'C:\Users\me\notes 1.txt',
+    );
+    expect(normalizeLaunchPath('file://remote-host/share/file.bin', windows: false), isNull);
+    expect(normalizeLaunchPath('file://[::1', windows: false), isNull);
+    expect(normalizeLaunchPath('file:///tmp/%FF', windows: false), isNull);
+    expect(
+      filterLaunchPaths(['file:///tmp/a%20b.pdf', '/tmp/a b.pdf'], windows: false),
+      ['/tmp/a b.pdf'],
+    );
+  });
+
   test('SharedItem.fromWire parses maps and plain paths safely', () {
     expect(
       SharedItem.fromWire({'path': 'content://media/1', 'name': 'photo.jpg', 'size': 4096}),

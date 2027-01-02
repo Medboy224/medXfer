@@ -17,8 +17,8 @@ class SharedItem {
 
   static SharedItem? fromWire(Object? raw) {
     if (raw is String) {
-      final path = raw.trim();
-      if (path.isEmpty) return null;
+      final path = normalizeLaunchPath(raw);
+      if (path == null) return null;
       return SharedItem(path: path, name: _leafName(path));
     }
     if (raw is Map<Object?, Object?>) {
@@ -46,14 +46,33 @@ class SharedItem {
   int get hashCode => Object.hash(path, name, size);
 }
 
+/// Normalizes a desktop launch path, decoding local `file://` URIs (e.g. FreeDesktop `%U`).
+String? normalizeLaunchPath(String raw, {bool? windows}) {
+  final s = raw.trim();
+  if (s.isEmpty || s.startsWith('-')) return null;
+  if (s.length >= 7 && s.substring(0, 7).toLowerCase() == 'file://') {
+    final uri = Uri.tryParse(s);
+    if (uri == null || uri.scheme != 'file') return null;
+    if (uri.host.isNotEmpty && uri.host.toLowerCase() != 'localhost') return null;
+    try {
+      // Dart's Uri.toFilePath rejects any non-empty authority, including "localhost".
+      final local = uri.host.isEmpty ? uri : uri.replace(host: '');
+      final decoded = local.toFilePath(windows: windows ?? Platform.isWindows);
+      return decoded.isEmpty ? null : decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+  return s;
+}
+
 /// Filters desktop command-line arguments to candidate file/folder paths, ignoring flags.
-List<String> filterLaunchPaths(List<String> args) {
+List<String> filterLaunchPaths(List<String> args, {bool? windows}) {
   final out = <String>[];
   final seen = <String>{};
   for (final raw in args) {
-    final s = raw.trim();
-    if (s.isEmpty || s.startsWith('-')) continue;
-    if (seen.add(s)) out.add(s);
+    final s = normalizeLaunchPath(raw, windows: windows);
+    if (s != null && seen.add(s)) out.add(s);
   }
   return out;
 }

@@ -9,4 +9,5 @@ Exec=/opt/medxfer/medxfer %U
 Icon=com.exansial.medxfer
 Terminal=false
 Categories=Network;FileTransfer;Utility;
+MimeType=application/octet-stream;inode/directory;
 StartupWMClass=com.exansial.medxfer
