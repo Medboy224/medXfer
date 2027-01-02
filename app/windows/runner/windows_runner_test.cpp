@@ -1,5 +1,6 @@
 #include "ble_state.h"
 #include "com_guard.h"
+#include "single_instance.h"
 #include "wifi_join_state.h"
 
 #include <atomic>
@@ -293,6 +294,59 @@ void TestStaleWifiProfileCleanupWired() {
         "TestStaleProfileImpl", "wifi_join.cpp must enumerate profiles and guard deletion with ShouldDeleteStaleProfile");
 }
 
+void TestSingleInstancePayloadAndWiring() {
+  // #490: UTF-8 round-trip, flag filtering, deduplication, and payload bounds.
+  const std::vector<std::string> input = {
+      "--allow-firewall",
+      "",
+      "  C:\\Users\\test\\Desktop\\rapport \xC3\xA9t\xC3\xA9.pdf  ",
+      "-v",
+      "D:\\Videos\\clip 1.mp4",
+      "C:\\Users\\test\\Desktop\\rapport \xC3\xA9t\xC3\xA9.pdf",
+  };
+  const auto encoded = EncodeSharedPathsPayload(input);
+  const auto decoded = DecodeSharedPathsPayload(encoded.data(), encoded.size());
+  const std::vector<std::string> expected = {
+      "C:\\Users\\test\\Desktop\\rapport \xC3\xA9t\xC3\xA9.pdf",
+      "D:\\Videos\\clip 1.mp4",
+  };
+  Check(decoded == expected, "TestSingleInstanceRoundTrip",
+        "must filter flags, dedupe, and preserve spaces/UTF-8");
+  Check(DecodeSharedPathsPayload(nullptr, 0).empty(), "TestSingleInstanceEmpty",
+        "empty payload must decode to empty");
+  Check(DecodeSharedPathsPayload(encoded.data(), kMaxSharedPayloadBytes + 1).empty(),
+        "TestSingleInstanceOversize", "oversize payload must be rejected");
+
+  std::vector<std::string> huge;
+  const std::string item(2000, 'a');
+  for (int i = 0; i < 200; ++i) huge.push_back(item + std::to_string(i));
+  const auto bounded = EncodeSharedPathsPayload(huge);
+  Check(bounded.size() <= kMaxSharedPayloadBytes && !bounded.empty() && bounded.back() == '\0',
+        "TestSingleInstanceBound", "encoded payload must fit cap without splitting paths");
+  const auto decoded_huge = DecodeSharedPathsPayload(bounded.data(), bounded.size());
+  Check(!decoded_huge.empty() && decoded_huge.size() < huge.size() &&
+            decoded_huge.back().rfind(item, 0) == 0,
+        "TestSingleInstanceBoundDecode", "bounded payload must decode only complete entries");
+
+  auto read_all = [](const char* file) {
+    std::ifstream in(std::filesystem::path(__FILE__).parent_path() / file);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::string main_cpp = read_all("main.cpp");
+  const std::string win_cpp = read_all("flutter_window.cpp");
+  const auto fw_pos = main_cpp.find("IsFirewallAllowCommand");
+  const auto mutex_pos = main_cpp.find("kSingleInstanceMutexName");
+  Check(fw_pos != std::string::npos && mutex_pos != std::string::npos && fw_pos < mutex_pos &&
+            main_cpp.find("WM_COPYDATA") != std::string::npos,
+        "TestSingleInstanceMainOrder",
+        "main.cpp must handle --allow-firewall before acquiring the single-instance mutex");
+  Check(win_cpp.find("dev.medxfer.app/share") != std::string::npos &&
+            win_cpp.find("WM_COPYDATA") != std::string::npos &&
+            win_cpp.find("kCopyDataSharePathsMagic") != std::string::npos,
+        "TestSingleInstanceWindow",
+        "FlutterWindow must register dev.medxfer.app/share and handle WM_COPYDATA");
+}
+
 }  // namespace
 
 int main() {
@@ -303,6 +357,7 @@ int main() {
   TestBleFireAndForgetSafety();
   TestRejoinMoves();
   TestStaleWifiProfileCleanupWired();
+  TestSingleInstancePayloadAndWiring();
   if (failures == 0) {
     std::printf("ALL PASSED (windows_runner_test)\n");
     return 0;

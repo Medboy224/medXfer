@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "ble.h"
 #include "firewall.h"
@@ -56,6 +58,11 @@ class FlutterWindow : public Win32Window {
   // Bluetooth Low Energy, for the path by BLE (lib/platform/ble.dart, ChannelBle).
   std::unique_ptr<Ble> ble_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> ble_channel_;
+
+  // Files forwarded from another invocation via WM_COPYDATA (lib/platform/incoming_share.dart, #490).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> share_channel_;
+  bool share_ready_ = false;
+  std::vector<std::string> pending_shared_paths_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
