@@ -400,6 +400,28 @@ void main() {
       expect(await h.rejoin(), Rejoined.notYet);
       expect(log, ['hotspotRejoin', 'hotspotRejoin']);
     });
+
+    test('#500: preserves structured error codes from LocalHotspot fallback', () async {
+      const errChannel = MethodChannel('test/android-hotspot-errors');
+      String code = 'location_off';
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(errChannel, (call) async {
+        return switch (call.method) {
+          'groupStart' => throw PlatformException(code: 'group', message: 'failed:error'),
+          'hotspotStart' => throw PlatformException(code: code, message: 'failed:$code'),
+          _ => null,
+        };
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(errChannel, null));
+
+      final h = AndroidHotspot(channel: errChannel);
+      for (final c in ['location_off', 'incompatible_mode', 'tethering_disallowed']) {
+        code = c;
+        await expectLater(
+          h.start(),
+          throwsA(isA<PlatformException>().having((e) => e.code, 'code', c).having((e) => e.message, 'message', 'failed:$c')),
+        );
+      }
+    });
   });
 
   test('WP-D.4: the band of a frequency', () {

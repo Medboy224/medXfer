@@ -1,6 +1,7 @@
 package dev.medxfer.app
 
 import android.content.Context
+import android.location.LocationManager
 import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -67,10 +68,11 @@ class LocalHotspot(private val context: Context) {
 
                 override fun onFailed(reason: Int) {
                     if (gen != state.generation) return
-                    // Android refuses a start for a while, now and then: just after a stop, or
-                    // while the app is not yet in the foreground (probe of WP-B.7: up to ~20 s).
-                    // ERROR_INCOMPATIBLE_MODE also means "the system hotspot is on": then the
-                    // attempts run out and the user is told.
+                    val locOn = locationEnabled()
+                    if (shouldFailFastLocationOff(reason == ERROR_INCOMPATIBLE_MODE, Build.VERSION.SDK_INT, locOn)) {
+                        return resolve(gen, null, "failed:location_off")
+                    }
+                    // Retry transient ERROR_INCOMPATIBLE_MODE after a recent stop or background transition.
                     if (reason == ERROR_INCOMPATIBLE_MODE && attempts > 1) {
                         main.postDelayed({ start(attempts - 1, gen) }, 2500)
                         return
@@ -78,19 +80,29 @@ class LocalHotspot(private val context: Context) {
                     resolve(gen, null, "failed:" + when (reason) {
                         ERROR_NO_CHANNEL -> "no_channel"
                         ERROR_GENERIC -> "generic"
-                        ERROR_INCOMPATIBLE_MODE -> "incompatible_mode" // e.g. the system hotspot is on
+                        ERROR_INCOMPATIBLE_MODE -> "incompatible_mode"
                         ERROR_TETHERING_DISALLOWED -> "tethering_disallowed"
                         else -> "code_$reason"
                     })
                 }
             }, main)
         } catch (e: SecurityException) {
-            resolve(gen, null, "permission:" + (e.message ?: "denied"))
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && !locationEnabled()) {
+                resolve(gen, null, "failed:location_off")
+            } else {
+                resolve(gen, null, "permission:" + (e.message ?: "denied"))
+            }
         } catch (e: IllegalStateException) {
             resolve(gen, null, "state:" + (e.message ?: "busy"))
         } catch (e: Exception) {
             resolve(gen, null, "failed:" + (e.message ?: "error"))
         }
+    }
+
+    private fun locationEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return true
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager?
+        return runCatching { lm?.isLocationEnabled ?: true }.getOrDefault(true)
     }
 
     fun stop() {

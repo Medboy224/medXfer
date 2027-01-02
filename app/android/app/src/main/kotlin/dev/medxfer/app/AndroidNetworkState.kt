@@ -40,3 +40,28 @@ fun shouldHandleNetworkLoss(joined: Any?, lost: Any?): Boolean = joined == null 
 /** Whether a Wi-Fi Direct group belongs to medXfer and may be torn down by it. */
 fun isMedxferP2pGroup(isGroupOwner: Boolean, networkName: String?): Boolean =
     isGroupOwner && networkName?.endsWith("-medXfer") == true
+
+/** Ordered Wi-Fi Direct bands to attempt before falling back to LocalOnlyHotspot (#500). */
+fun p2pBandSequence(requestedBand: String, supports5Ghz: Boolean): List<String> = when (requestedBand) {
+    "5" -> if (supports5Ghz) listOf("5", "2", "auto") else listOf("2", "auto")
+    "2" -> listOf("2", "auto")
+    else -> listOf("auto")
+}
+
+/** Whether a Wi-Fi Direct group error may succeed on a lower/auto band (#500). */
+fun shouldFallbackP2pBand(error: String): Boolean = when (error) {
+    "failed:error", "failed:busy", "failed:no_group", "failed:invalid_config", "failed:no_address" -> true
+    else -> false
+}
+
+/** Pre-Android 13 LocalOnlyHotspot requires system location; fail fast instead of retrying 20 s (#500). */
+fun shouldFailFastLocationOff(incompatibleMode: Boolean, sdkInt: Int, locationEnabled: Boolean): Boolean =
+    incompatibleMode && sdkInt < 33 && !locationEnabled
+
+/** Structured MethodChannel error code for LocalHotspot failures so the UI shows the real cause (#500). */
+fun localHotspotErrorCode(error: String): String = when (error) {
+    "failed:location_off" -> "location_off"
+    "failed:tethering_disallowed" -> "tethering_disallowed"
+    "failed:incompatible_mode" -> "incompatible_mode"
+    else -> "hotspot"
+}

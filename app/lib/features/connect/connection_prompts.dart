@@ -91,6 +91,9 @@ class _ConnectionPromptsState extends State<ConnectionPrompts> {
       HotspotFailed(code: 'busy') => l.noticeHotspotBusy,
       HotspotFailed(code: 'radio_off') => l.noticeHotspotRadioOff,
       HotspotFailed(code: 'refused' || 'not_started' || 'no_interface') => l.noticeHotspotRefused,
+      HotspotFailed(code: 'location_off') => l.noticeHotspotLocationOff,
+      HotspotFailed(code: 'tethering_disallowed') => l.noticeHotspotTetheringDisallowed,
+      HotspotFailed(code: 'incompatible_mode') => l.noticeHotspotIncompatible,
       HotspotFailed(:final reason) => l.noticeHotspotFailed(reason),
       HotspotLost() => l.noticeHotspotLost,
       HotspotSlowed(:final already) => already ? l.noticeHotspotOtherWifi : l.noticeHotspotSlowed,
@@ -105,7 +108,9 @@ class _ConnectionPromptsState extends State<ConnectionPrompts> {
       ..showSnackBar(SnackBar(
         content: Text(text),
         behavior: SnackBarBehavior.floating,
-        duration: n is PeerUnreachable || n is HotspotSlowed || n is JoinBandMissing ? const Duration(seconds: 12) : const Duration(seconds: 4),
+        duration: n is PeerUnreachable || n is HotspotSlowed || n is JoinBandMissing || n is HotspotFailed
+            ? const Duration(seconds: 12)
+            : const Duration(seconds: 4),
         action: n is HotspotSlowed
             ? SnackBarAction(key: const Key('notice-wifi-settings'), label: l.hotspotOpenWifiSettings, onPressed: () => unawaited(_c.leaveOtherWifi()))
             : null,

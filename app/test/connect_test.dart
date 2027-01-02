@@ -591,6 +591,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Déconnecté.'), findsOneWidget);
   });
+
+  testWidgets('#500: Android hotspot failure notices match real cause instead of always blaming system hotspot', (tester) async {
+    final core = _core()..on('set_network_info', (_) => const FakeAnswer());
+    final h = _FailingHotspot();
+    final (_, state) = await _app(tester, core, hotspot: h);
+
+    h.error = PlatformException(code: 'location_off', message: 'failed:location_off');
+    await state.connection.startHotspot();
+    await tester.pump();
+    expect(find.textContaining('localisation'), findsOneWidget);
+    expect(find.textContaining('Coupez le point d\'accès du système'), findsNothing);
+
+    h.error = PlatformException(code: 'incompatible_mode', message: 'failed:incompatible_mode');
+    await state.connection.startHotspot();
+    await tester.pump();
+    expect(find.textContaining('déconnectez temporairement le Wi-Fi'), findsOneWidget);
+
+    h.error = PlatformException(code: 'tethering_disallowed', message: 'failed:tethering_disallowed');
+    await state.connection.startHotspot();
+    await tester.pump();
+    expect(find.textContaining('profil d\'appareil'), findsOneWidget);
+    expect(state.connection.cannotCreate, isTrue);
+
+    h.error = PlatformException(code: 'hotspot', message: 'failed:no_channel');
+    await state.connection.startHotspot();
+    await tester.pump();
+    expect(find.textContaining('failed:no_channel'), findsOneWidget);
+    expect(find.textContaining('Coupez le point d\'accès du système'), findsNothing);
+  });
+}
+
+class _FailingHotspot extends _Hotspot {
+  PlatformException? error;
+
+  @override
+  Future<HotspotInfo> start({bool fiveGhz = true}) async => throw error ?? PlatformException(code: 'hotspot', message: 'failed:generic');
 }
 
 class _SlowHotspot extends _Hotspot {

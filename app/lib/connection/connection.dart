@@ -1031,7 +1031,7 @@ class Connection extends ChangeNotifier {
   /// driver: a Windows 10 PC with an Intel AC 3165, 9 November 2026), until one is created: BLE
   /// then lets the other device create it ([BleLink], bible §6.6).
   bool get cannotCreate => _cannotCreate;
-  static const _refusedCodes = {'refused', 'not_started', 'no_interface', 'failed'};
+  static const _refusedCodes = {'refused', 'not_started', 'no_interface', 'failed', 'tethering_disallowed'};
 
   /// This device's network for a device met by BLE: the one running, else one created at 5 GHz
   /// when the other joins it there ([fiveGhz]). Null when none could be created.

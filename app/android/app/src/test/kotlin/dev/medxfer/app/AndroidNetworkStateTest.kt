@@ -49,21 +49,52 @@ fun main(args: Array<String>) {
     check(!isMedxferP2pGroup(true, "DIRECT-5Y-Galaxy A57"), "TestIsMedxferP2pGroupOtherApp", "another app's group must not match")
     check(!isMedxferP2pGroup(true, null) && !isMedxferP2pGroup(true, ""), "TestIsMedxferP2pGroupBlank", "null or blank name must not match")
 
-    // 4. H-19 / M-19 wiring checks across the Android network classes.
+    // 4. #500: Wi-Fi Direct band fallback sequence and LocalHotspot error classification.
+    check(p2pBandSequence("5", supports5Ghz = true) == listOf("5", "2", "auto"),
+        "TestP2pBandSeq5Supported", "5 GHz capable phone should try 5 -> 2 -> auto")
+    check(p2pBandSequence("5", supports5Ghz = false) == listOf("2", "auto"),
+        "TestP2pBandSeq5Unsupported", "2.4 GHz only phone should skip 5 GHz and try 2 -> auto")
+    check(p2pBandSequence("2", supports5Ghz = true) == listOf("2", "auto"),
+        "TestP2pBandSeq2", "2.4 GHz request should try 2 -> auto")
+    check(p2pBandSequence("auto", supports5Ghz = true) == listOf("auto"),
+        "TestP2pBandSeqAuto", "auto request should try auto only")
+
+    check(shouldFallbackP2pBand("failed:error") && shouldFallbackP2pBand("failed:busy") && shouldFallbackP2pBand("failed:no_group") && shouldFallbackP2pBand("failed:no_address"),
+        "TestP2pBandFallbackRetryable", "band/radio errors should fall back to next P2P band")
+    check(!shouldFallbackP2pBand("wifi_off") && !shouldFallbackP2pBand("stopped") && !shouldFallbackP2pBand("failed:p2p_unsupported") && !shouldFallbackP2pBand("permission:denied") && !shouldFallbackP2pBand("unsupported:no_p2p"),
+        "TestP2pBandFallbackTerminal", "terminal errors must not retry another P2P band")
+
+    check(shouldFailFastLocationOff(incompatibleMode = true, sdkInt = 31, locationEnabled = false),
+        "TestFailFastLocationOffPre33", "Android < 13 with location off must fail fast on INCOMPATIBLE_MODE")
+    check(!shouldFailFastLocationOff(incompatibleMode = true, sdkInt = 31, locationEnabled = true),
+        "TestNoFailFastLocationOnPre33", "Android < 13 with location on keeps normal retries")
+    check(!shouldFailFastLocationOff(incompatibleMode = true, sdkInt = 33, locationEnabled = false),
+        "TestNoFailFastApi33", "Android 13+ does not fail fast on location off")
+
+    check(localHotspotErrorCode("failed:location_off") == "location_off",
+        "TestLocalHotspotErrLocationOff", "location_off maps to structured code")
+    check(localHotspotErrorCode("failed:tethering_disallowed") == "tethering_disallowed",
+        "TestLocalHotspotErrTethering", "tethering_disallowed maps to structured code")
+    check(localHotspotErrorCode("failed:incompatible_mode") == "incompatible_mode",
+        "TestLocalHotspotErrIncompatible", "incompatible_mode maps to structured code")
+    check(localHotspotErrorCode("failed:no_channel") == "hotspot",
+        "TestLocalHotspotErrGeneric", "other errors map to generic hotspot code")
+
+    // 5. H-19 / M-19 / #500 wiring checks across the Android network classes.
     val ktDir = kotlinMainDir(args)
     val hotspotKt = File(ktDir, "LocalHotspot.kt").readText()
     val wifiJoinKt = File(ktDir, "WifiJoin.kt").readText()
     val p2pKt = File(ktDir, "WifiDirectGroup.kt").readText()
     val networkKt = File(ktDir, "Network.kt").readText()
     val mainActivityKt = File(ktDir, "MainActivity.kt").readText()
-    check(hotspotKt.contains("HotspotState") && hotspotKt.contains("fun close()"),
-        "TestHotspotWiring", "LocalHotspot must use HotspotState and expose close()")
+    check(hotspotKt.contains("HotspotState") && hotspotKt.contains("fun close()") && hotspotKt.contains("shouldFailFastLocationOff"),
+        "TestHotspotWiring", "LocalHotspot must use HotspotState, expose close(), and detect location_off")
     check(wifiJoinKt.contains("shouldHandleNetworkLoss") && wifiJoinKt.contains("fun close()"),
         "TestWifiJoinWiring", "WifiJoin must use shouldHandleNetworkLoss and expose close()")
-    check(p2pKt.contains("fun close()") && p2pKt.contains("fun clearOurs(") && p2pKt.contains("isMedxferP2pGroup") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
-        "TestP2pAndNetworkClose", "WifiDirectGroup and Network must expose close/clearOurs/unwatch cleanup")
-    check(mainActivityKt.contains("p2p.clearOurs"),
-        "TestMainActivityClearsP2pBeforeJoin", "MainActivity hotspotJoin must clear any lingering medXfer P2P group")
+    check(p2pKt.contains("fun close()") && p2pKt.contains("fun clearOurs(") && p2pKt.contains("isMedxferP2pGroup") && p2pKt.contains("p2pBandSequence") && p2pKt.contains("shouldFallbackP2pBand") && networkKt.contains("fun unwatch()") && networkKt.contains("fun close()"),
+        "TestP2pAndNetworkClose", "WifiDirectGroup must use p2pBandSequence/shouldFallbackP2pBand and expose cleanup")
+    check(mainActivityKt.contains("p2p.clearOurs") && mainActivityKt.contains("localHotspotErrorCode"),
+        "TestMainActivityClearsP2pBeforeJoin", "MainActivity must clear lingering P2P group and emit structured hotspot error codes")
 
     if (failures == 0) {
         println("ALL PASSED (AndroidNetworkStateTest)")

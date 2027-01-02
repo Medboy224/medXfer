@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Android hotspot creation & error guidance (#500)**: added Wi-Fi Direct band fallback (5 GHz -> 2.4 GHz -> auto) and proper `removeGroup` synchronization before falling back to `LocalOnlyHotspot`, fail-fast detection when system location is off on Android < 13, and accurate FR/EN error notices matching the real failure cause instead of always blaming the system hotspot.
+
 ## [0.9.0-beta] - 2027-01-02
 
 First public beta release for Android (`com.exansial.medxfer`), Windows (x64), Linux (x64), and CLI (`xfer`).
